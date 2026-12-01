@@ -56,6 +56,44 @@ export function sanitizeHtml(text: string): string {
 		.replace(/<(?![a-zA-Z/!])/g, "&lt;");
 }
 
+// ── Registro ────────────────────────────────────────────────────────
+
+/**
+ * Una riga per ogni messaggio che entra: tipo, esito. Senza questo, un messaggio
+ * scartato (audio file, sticker, video, documento) sparisce senza lasciare traccia
+ * e l'unica versione dei fatti è la memoria di chi l'ha mandato.
+ */
+let _fs: typeof import("node:fs") | null = null;
+function awaitFs(): typeof import("node:fs") {
+	// import sincrono al primo uso: helpers.ts viene caricato anche dai test
+	if (!_fs) _fs = process.getBuiltinModule?.("node:fs") as typeof import("node:fs");
+	if (!_fs) throw new Error("node:fs non disponibile");
+	return _fs;
+}
+
+export function bridgeLog(line: string): void {
+	try {
+			const fs = awaitFs();
+		const dir = `${process.cwd()}/state/logs`;
+		fs.mkdirSync(dir, { recursive: true });
+		fs.appendFileSync(`${dir}/bridge.log`, `[${new Date().toISOString()}] ${line}\n`);
+	} catch {
+		// il registro non deve mai fermare il ponte
+	}
+}
+
+/** Il tipo di messaggio, per il registro: quelli gestiti e quelli che cadono nel vuoto. */
+export function updateKind(m: Record<string, unknown>): string {
+	if (m.voice) return "voce";
+	if (m.photo) return "foto";
+	if (m.text) return `testo ${String(m.text).length} char`;
+	for (const k of ["audio", "document", "video", "video_note", "animation", "sticker",
+		"location", "contact", "poll", "dice", "story"]) {
+		if (m[k]) return `IGNORATO (${k})`;
+	}
+	return "IGNORATO (senza testo)";
+}
+
 // ── Messaging ───────────────────────────────────────────────────────
 
 export async function sendMsg(
@@ -477,6 +515,8 @@ export async function pollUpdates(
 					if (u.message.from?.is_bot || u.message.from?.id === botId) {
 						continue;
 					}
+					bridgeLog(`in arrivo: ${updateKind(u.message as Record<string, unknown>)}`
+						+ (u.message.voice?.duration ? ` (${u.message.voice.duration}s)` : ""));
 					// Voice note: forwarded to onVoice, which transcribes it (see stt.ts)
 					if (u.message.voice) {
 						const q = extractQuote(u.message);
@@ -497,7 +537,11 @@ export async function pollUpdates(
 						const q = extractQuote(u.message);
 						if (q) onMessage(u.message.text, q);
 						else onMessage(u.message.text);
+						continue;
 					}
+					// Niente voce, niente foto, niente testo: e' caduto nel vuoto, e ora
+					// almeno resta scritto che e' arrivato.
+					bridgeLog(`scartato senza gestore: ${updateKind(u.message as Record<string, unknown>)}`);
 				}
 			}
 		} catch (e: unknown) {
