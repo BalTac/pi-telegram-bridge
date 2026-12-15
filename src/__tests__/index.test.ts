@@ -104,11 +104,11 @@ afterEach(() => {
 // ── Tool Registration ─────────────────────────────────────────────
 
 describe("extension registration", () => {
-	it("registers all 8 tools", () => {
+	it("registers all 13 tools", () => {
 		const pi = createMockPI();
 		telegramBridge(pi as any);
 
-		expect(pi.registerTool).toHaveBeenCalledTimes(9);
+		expect(pi.registerTool).toHaveBeenCalledTimes(13);
 		expect(pi._getTool("telegram_listen")).toBeDefined();
 		expect(pi._getTool("telegram_send")).toBeDefined();
 		expect(pi._getTool("telegram_ask")).toBeDefined();
@@ -118,6 +118,11 @@ describe("extension registration", () => {
 		expect(pi._getTool("voice_trigger")).toBeDefined();
 		expect(pi._getTool("telegram_notify")).toBeDefined();
 		expect(pi._getTool("telegram_send_photo")).toBeDefined();
+		// PATCH 15/12: posizione, luogo, sondaggio, allegati generici
+		expect(pi._getTool("telegram_send_location")).toBeDefined();
+		expect(pi._getTool("telegram_send_venue")).toBeDefined();
+		expect(pi._getTool("telegram_send_poll")).toBeDefined();
+		expect(pi._getTool("telegram_send_media")).toBeDefined();
 	});
 
 	it("registers session_start and session_shutdown handlers", () => {

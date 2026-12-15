@@ -413,7 +413,13 @@ swallowed. Base buttons need no configuration at all.
 `telegram_listen` · `telegram_send` · `telegram_ask` (blocking, with option buttons) ·
 `telegram_override` (human approval for a blocked action) · `telegram_notify` (rich formatted
 notifications) · `telegram_status` (shows the resolved STT chain) · `voice_trigger` (manage the
-phrases that make the agent answer with audio).
+phrases that make the agent answer with audio) · `telegram_send_photo` · `telegram_send_file` ·
+`telegram_send_location` · `telegram_send_venue` · `telegram_send_poll` (regular or quiz: the vote
+comes back as a message) · `telegram_send_media` (video, animation, audio, voice, sticker, document).
+
+Inbound: text, photos, voice notes (transcribed), documents, stickers, location, venue, contact,
+polls, dice, video, video notes, audio and animations are all forwarded to the agent; the
+`poll_answer` of a poll you sent comes back as a message too.
 
 ## Skills
 

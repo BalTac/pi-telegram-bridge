@@ -15,6 +15,10 @@ import {
 	sendMsg,
 	sendPhoto,
 	sendFile,
+	sendMedia,
+	sendLocation,
+	sendVenue,
+	sendPoll,
 	getFileUrl,
 	downloadFile,
 	pollReply,
@@ -22,7 +26,7 @@ import {
 	seedLastUpdateId,
 	pollUpdates,
 } from "./helpers";
-import type { QuotedMessage } from "./helpers";
+import type { QuotedMessage, InboundExtra, PollAnswer } from "./helpers";
 import * as path from "node:path";
 import * as os from "node:os";
 import * as fs from "node:fs";
@@ -35,6 +39,10 @@ import {
 	notifySchema,
 	sendPhotoSchema,
 	sendFileSchema,
+	sendLocationSchema,
+	sendVenueSchema,
+	sendPollSchema,
+	sendMediaSchema,
 	voiceTriggerSchema,
 } from "./tools/telegram";
 import { bridgeLog } from "./helpers";
@@ -61,6 +69,9 @@ export default function telegramBridge(pi: ExtensionAPI) {
 	let botId: number | null = null;
 	let listenerAbort: AbortController | null = null;
 	let lastUpdateId = 0;
+	// I sondaggi mandati dal bot, per poll_id: quando arriva la risposta serve la
+	// domanda e il testo delle opzioni, non solo gli indici (PATCH 15/12).
+	const pollsSent = new Map<string, { question: string; options: string[] }>();
 
 	// Segnale di avvio: dice quale codice è vivo. Senza, l'unico modo per sapere se
 	// una patch è entrata è indovinare — successo il 27/11: processo delle 04:20,
@@ -343,6 +354,88 @@ export default function telegramBridge(pi: ExtensionAPI) {
 					`${ORIGIN_PREFIX()} ${quoted}📄 Document received from Telegram\nPath: ${result}${meta ? `\n${meta}` : ""}${captionText}\n\nUse read("${result}") to open it.`,
 				);
 				await sendMsg(`📄 Document received: _${doc.file_name ?? "file"}_`);
+			},
+			// onExtra: PATCH LOCALE 2026-12-15. Sticker, posizione, luogo, contatto,
+			// sondaggio, dado, video, video-nota, audio, animazione. Se c'è un file si
+			// scarica in %TEMP%\telegram-media e si passa il percorso; posizione, luogo,
+			// contatto e sondaggio sono già testo strutturato. Nessun riscontro in chat:
+			// gli sticker arrivano a raffica e un «ricevuto» per ognuno è rumore.
+			async (extra: InboundExtra, quote?: QuotedMessage) => {
+				const quoted = await quoteBlock(quote);
+				const ts = Date.now();
+				let saved: string | null = null;
+				if (extra.fileId) {
+					const dir = path.join(os.tmpdir(), "telegram-media");
+					await fsPromises.mkdir(dir, { recursive: true }).catch(() => {});
+					const ext =
+						extra.kind === "sticker"
+							? extra.isVideo
+								? ".webm"
+								: extra.isAnimated
+									? ".tgs"
+									: ".webp"
+							: extra.kind === "audio"
+								? ".mp3"
+								: ".mp4";
+					const dest = path.join(dir, `${extra.kind}_${ts}${ext}`);
+					saved = await downloadFile(extra.fileId, dest);
+				}
+				const secs = extra.duration === undefined ? "" : ` ${extra.duration}s`;
+				const cap = extra.caption ? `\nDidascalia: ${extra.caption}` : "";
+				const meta = [extra.mimeType ?? "", extra.fileSize ? `${Math.round(extra.fileSize / 1024)} KB` : ""]
+					.filter(Boolean)
+					.join(" · ");
+				const fileLine = extra.fileId
+					? saved
+						? `\nPath: ${saved}${meta ? `\n${meta}` : ""}`
+						: "\n(file non scaricato)"
+					: "";
+				let body: string;
+				switch (extra.kind) {
+					case "sticker":
+						body = `🏷️ Sticker from Telegram${extra.emoji ? ` ${extra.emoji}` : ""}${
+							extra.isAnimated ? " (animato)" : extra.isVideo ? " (video)" : ""
+						}${extra.setName ? ` · set ${extra.setName}` : ""}${fileLine}`;
+						break;
+					case "location":
+						body = `📍 Location from Telegram: ${extra.latitude}, ${extra.longitude}${
+							extra.accuracy ? ` (±${Math.round(extra.accuracy)} m)` : ""
+						}${extra.live ? " · live" : ""}\nMaps: https://www.google.com/maps?q=${extra.latitude},${extra.longitude}`;
+						break;
+					case "venue":
+						body = `📍 Venue from Telegram: «${extra.title ?? "?"}» — ${extra.address ?? "?"}\n${extra.latitude}, ${extra.longitude}\nMaps: https://www.google.com/maps?q=${extra.latitude},${extra.longitude}`;
+						break;
+					case "contact":
+						body = `👤 Contact from Telegram: ${[extra.firstName, extra.lastName].filter(Boolean).join(" ") || "(senza nome)"}\nPhone: ${extra.phone ?? "?"}${extra.userId ? `\nTelegram id: ${extra.userId}` : ""}`;
+						break;
+					case "poll": {
+						const p = extra.poll;
+						const opts = (p?.options ?? []).map((o, i) => `  ${i + 1}. ${o}`).join("\n");
+						body = `📊 Poll from Telegram${p?.type === "quiz" ? " (quiz)" : ""}: «${p?.question ?? "?"}»\n${opts}\n${p?.totalVoters ?? 0} votanti · poll_id ${p?.id ?? "?"}`;
+						break;
+					}
+					case "dice":
+						body = `🎲 Dice${extra.emoji ? ` ${extra.emoji}` : ""}: ${extra.diceValue}`;
+						break;
+					default:
+						body = `📎 ${extra.kind} from Telegram${secs}${fileLine}${cap}`;
+				}
+				bridgeLog(`${extra.kind} ricevuto${saved ? `: ${saved}` : ""}`);
+				await forwardToAgent(pi, `${ORIGIN_PREFIX()} ${quoted}${body}`);
+			},
+			// onPollAnswer: PATCH LOCALE 2026-12-15. La scelta su un sondaggio del bot
+			// arriva come update a parte: si traduce l'indice nel testo dell'opzione.
+			(answer: PollAnswer) => {
+				const noto = pollsSent.get(answer.pollId);
+				const scelta = answer.optionIds
+					.map((i) => noto?.options[i] ?? `opzione ${i + 1}`)
+					.join(" / ");
+				const domanda = noto?.question ?? answer.pollId;
+				bridgeLog(`risposta al sondaggio «${domanda}»: ${scelta}`);
+				void forwardToAgent(
+					pi,
+					`${ORIGIN_PREFIX()} 🗳️ Poll answer${answer.from ? ` from ${answer.from}` : ""}: «${domanda}» → ${scelta}`,
+				);
 			},
 		);
 	}
@@ -827,6 +920,155 @@ process.on("unhandledRejection", (reason) => {
 							type: "text",
 							text: `Failed to send file: ${e instanceof Error ? e.message : e}`,
 						},
+					],
+					details: {},
+					isError: true,
+				};
+			}
+		},
+	});
+
+	// telegram_send_location — PATCH 15/12
+	pi.registerTool({
+		name: "telegram_send_location",
+		label: "Send Location",
+		description: "Send a point on the map to the Telegram chat.",
+		parameters: sendLocationSchema,
+		async execute(_id: string, params: { latitude: number; longitude: number }) {
+			try {
+				const mid = await sendLocation(params.latitude, params.longitude);
+				return {
+					content: [{ type: "text", text: `Location sent (id:${mid})` }],
+					details: { messageId: mid },
+				};
+			} catch (e: unknown) {
+				return {
+					content: [
+						{ type: "text", text: `Failed to send location: ${e instanceof Error ? e.message : e}` },
+					],
+					details: {},
+					isError: true,
+				};
+			}
+		},
+	});
+
+	// telegram_send_venue — PATCH 15/12
+	pi.registerTool({
+		name: "telegram_send_venue",
+		label: "Send Venue",
+		description: "Send a place with a name and an address (a venue: shop, restaurant, station…).",
+		parameters: sendVenueSchema,
+		async execute(
+			_id: string,
+			params: { latitude: number; longitude: number; title: string; address: string },
+		) {
+			try {
+				const mid = await sendVenue(
+					params.latitude,
+					params.longitude,
+					params.title,
+					params.address,
+				);
+				return {
+					content: [{ type: "text", text: `Venue sent (id:${mid})` }],
+					details: { messageId: mid },
+				};
+			} catch (e: unknown) {
+				return {
+					content: [
+						{ type: "text", text: `Failed to send venue: ${e instanceof Error ? e.message : e}` },
+					],
+					details: {},
+					isError: true,
+				};
+			}
+		},
+	});
+
+	// telegram_send_poll — PATCH 15/12. La risposta torna all'agente come messaggio
+	// «🗳️ Poll answer»: vedi onPollAnswer più sopra.
+	pi.registerTool({
+		name: "telegram_send_poll",
+		label: "Send Poll",
+		description:
+			"Send a poll (2-10 options) or a quiz to the Telegram chat. " +
+			"The vote comes back to you as a message: a poll is the structured question.",
+		parameters: sendPollSchema,
+		async execute(
+			_id: string,
+			params: {
+				question: string;
+				options: string[];
+				anonymous?: boolean;
+				type?: "regular" | "quiz";
+				correctOptionId?: number;
+				explanation?: string;
+				allowsMultipleAnswers?: boolean;
+			},
+		) {
+			try {
+				const r = await sendPoll({
+					question: params.question,
+					options: params.options,
+					anonymous: params.anonymous,
+					type: params.type,
+					correctOptionId: params.correctOptionId,
+					explanation: params.explanation,
+					allowsMultipleAnswers: params.allowsMultipleAnswers,
+				});
+				if (r.pollId) pollsSent.set(r.pollId, { question: params.question, options: params.options });
+				return {
+					content: [{ type: "text", text: `Poll sent (id:${r.messageId})` }],
+					details: { messageId: r.messageId, pollId: r.pollId },
+				};
+			} catch (e: unknown) {
+				return {
+					content: [
+						{ type: "text", text: `Failed to send poll: ${e instanceof Error ? e.message : e}` },
+					],
+					details: {},
+					isError: true,
+				};
+			}
+		},
+	});
+
+	// telegram_send_media — PATCH 15/12. Una porta sola per video, animazioni, audio,
+	// vocali e sticker (foto, documento e gli altri tool restano dove sono).
+	pi.registerTool({
+		name: "telegram_send_media",
+		label: "Send Media",
+		description:
+			"Send a local file as a Telegram attachment: photo, video, animation, audio, " +
+			"voice, sticker or document. Max 50 MB.",
+		parameters: sendMediaSchema,
+		async execute(
+			_id: string,
+			params: {
+				kind: "photo" | "video" | "animation" | "audio" | "voice" | "sticker" | "document";
+				path: string;
+				caption?: string;
+				duration?: number;
+				title?: string;
+				performer?: string;
+			},
+		) {
+			try {
+				const mid = await sendMedia(params.kind, params.path, {
+					caption: params.caption,
+					duration: params.duration,
+					title: params.title,
+					performer: params.performer,
+				});
+				return {
+					content: [{ type: "text", text: `${params.kind} sent (id:${mid})` }],
+					details: { messageId: mid },
+				};
+			} catch (e: unknown) {
+				return {
+					content: [
+						{ type: "text", text: `Failed to send ${params.kind}: ${e instanceof Error ? e.message : e}` },
 					],
 					details: {},
 					isError: true,

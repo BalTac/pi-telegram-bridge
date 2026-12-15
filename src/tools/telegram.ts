@@ -209,6 +209,64 @@ export const sendFileSchema = Type.Object({
 	caption: Type.Optional(Type.String({ description: "Optional caption text (HTML formatting supported)" })),
 });
 
+// ── Posizione, luogo, sondaggio, allegati generici (PATCH 15/12) ────
+
+export const sendLocationSchema = Type.Object({
+	latitude: Type.Number({ description: "Latitude in decimal degrees" }),
+	longitude: Type.Number({ description: "Longitude in decimal degrees" }),
+});
+
+export const sendVenueSchema = Type.Object({
+	latitude: Type.Number({ description: "Latitude in decimal degrees" }),
+	longitude: Type.Number({ description: "Longitude in decimal degrees" }),
+	title: Type.String({ description: "Venue name" }),
+	address: Type.String({ description: "Venue street address" }),
+});
+
+export const sendPollSchema = Type.Object({
+	question: Type.String({ description: "Question shown at the top of the poll (1-300 chars)" }),
+	options: Type.Array(Type.String(), {
+		description: "2 to 10 answers (1-100 chars each)",
+		minItems: 2,
+		maxItems: 10,
+	}),
+	anonymous: Type.Optional(Type.Boolean({ description: "Hide who voted (default true)" })),
+	type: Type.Optional(
+		Type.Union([Type.Literal("regular"), Type.Literal("quiz")], {
+			description: "regular (default) or quiz — a quiz needs correctOptionId",
+		}),
+	),
+	correctOptionId: Type.Optional(
+		Type.Number({ description: "Quiz only: 0-based index of the right answer" }),
+	),
+	explanation: Type.Optional(
+		Type.String({ description: "Quiz only: shown when someone answers wrong" }),
+	),
+	allowsMultipleAnswers: Type.Optional(
+		Type.Boolean({ description: "Regular only: allow more than one choice" }),
+	),
+});
+
+export const sendMediaSchema = Type.Object({
+	kind: Type.Union(
+		[
+			Type.Literal("photo"),
+			Type.Literal("video"),
+			Type.Literal("animation"),
+			Type.Literal("audio"),
+			Type.Literal("voice"),
+			Type.Literal("sticker"),
+			Type.Literal("document"),
+		],
+		{ description: "Which Telegram attachment this file is" },
+	),
+	path: Type.String({ description: "Local file path to send (max 50 MB)" }),
+	caption: Type.Optional(Type.String({ description: "Caption (not for stickers)" })),
+	duration: Type.Optional(Type.Number({ description: "Seconds, for video/audio/voice/animation" })),
+	title: Type.Optional(Type.String({ description: "Audio title" })),
+	performer: Type.Optional(Type.String({ description: "Audio performer" })),
+});
+
 export const listenSchema = Type.Object({});
 
 export const sendSchema = Type.Object({ message: Type.String() });

@@ -961,3 +961,187 @@ describe("pollUpdates — documents and callbacks", () => {
 		);
 	}, 15000);
 });
+
+// ── allegati nuovi (15/12): sticker, posizione, luogo, contatto, sondaggio, dado ──
+
+describe("extractExtra", () => {
+	const chat = { id: 1 };
+
+	it("sticker: emoji, file_id e tipo", () => {
+		const x = helpers.extractExtra({
+			message_id: 1, chat,
+			sticker: { file_id: "st-1", emoji: "😏", is_animated: false, is_video: true, set_name: "danny" },
+		});
+		expect(x).toMatchObject({ kind: "sticker", fileId: "st-1", emoji: "😏", isVideo: true, setName: "danny" });
+	});
+
+	it("location: coordinate e precisione", () => {
+		const x = helpers.extractExtra({
+			message_id: 2, chat,
+			location: { latitude: 42.98, longitude: 12.56, horizontal_accuracy: 12 },
+		});
+		expect(x).toMatchObject({ kind: "location", latitude: 42.98, longitude: 12.56, accuracy: 12 });
+	});
+
+	it("venue: titolo, indirizzo e coordinate del luogo", () => {
+		const x = helpers.extractExtra({
+			message_id: 3, chat,
+			venue: { title: "Stazione", address: "Via Roma 1", location: { latitude: 43, longitude: 12 } },
+		});
+		expect(x).toMatchObject({ kind: "venue", title: "Stazione", address: "Via Roma 1", latitude: 43, longitude: 12 });
+	});
+
+	it("contact: telefono e nome", () => {
+		const x = helpers.extractExtra({
+			message_id: 4, chat,
+			contact: { phone_number: "+391234567890", first_name: "Mario", last_name: "Rossi", user_id: 77 },
+		});
+		expect(x).toMatchObject({ kind: "contact", phone: "+391234567890", firstName: "Mario", userId: 77 });
+	});
+
+	it("poll: domanda, opzioni e tipo", () => {
+		const x = helpers.extractExtra({
+			message_id: 5, chat,
+			poll: {
+				id: "p-1", question: "Caffè?", type: "regular", is_anonymous: true, total_voter_count: 2,
+				options: [{ text: "sì" }, { text: "no" }],
+			},
+		});
+		expect(x).toMatchObject({
+			kind: "poll",
+			poll: { id: "p-1", question: "Caffè?", options: ["sì", "no"], totalVoters: 2, anonymous: true },
+		});
+	});
+
+	it("dice: valore", () => {
+		const x = helpers.extractExtra({ message_id: 6, chat, dice: { emoji: "🎲", value: 4 } });
+		expect(x).toMatchObject({ kind: "dice", diceValue: 4, emoji: "🎲" });
+	});
+
+	it("video, video-nota, audio, animazione: file_id e durata", () => {
+		expect(helpers.extractExtra({ message_id: 7, chat, video: { file_id: "v1", duration: 5 } }))
+			.toMatchObject({ kind: "video", fileId: "v1", duration: 5 });
+		expect(helpers.extractExtra({ message_id: 8, chat, video_note: { file_id: "vn1", duration: 3 } }))
+			.toMatchObject({ kind: "video_note", fileId: "vn1", duration: 3 });
+		expect(helpers.extractExtra({ message_id: 9, chat, audio: { file_id: "a1", duration: 9 } }))
+			.toMatchObject({ kind: "audio", fileId: "a1", duration: 9 });
+		expect(helpers.extractExtra({ message_id: 10, chat, animation: { file_id: "an1" } }))
+			.toMatchObject({ kind: "animation", fileId: "an1" });
+	});
+
+	it("testo, foto e documento non sono extra", () => {
+		expect(helpers.extractExtra({ message_id: 11, chat, text: "ciao" })).toBeNull();
+		expect(helpers.extractExtra({ message_id: 12, chat, photo: [{ file_id: "ph" }] })).toBeNull();
+		expect(helpers.extractExtra({ message_id: 13, chat, document: { file_id: "d" } })).toBeNull();
+	});
+});
+
+describe("updateKind — allegati nuovi", () => {
+	it("li nomina invece di dire IGNORATO", () => {
+		expect(helpers.updateKind({ sticker: { file_id: "s" } })).toBe("sticker");
+		expect(helpers.updateKind({ location: { latitude: 1, longitude: 2 } })).toBe("posizione");
+		expect(helpers.updateKind({ venue: { title: "x" } })).toBe("luogo");
+		expect(helpers.updateKind({ contact: { phone_number: "1" } })).toBe("contatto");
+		expect(helpers.updateKind({ poll: { question: "q" } })).toBe("sondaggio");
+		expect(helpers.updateKind({ dice: { value: 6 } })).toBe("dado 6");
+		expect(helpers.updateKind({ video: { file_id: "v" } })).toBe("video");
+		expect(helpers.updateKind({ audio: { file_id: "a" } })).toBe("audio");
+	});
+});
+
+describe("extractQuote — allegati nuovi", () => {
+	it("cita uno sticker con il suo file_id", () => {
+		const q = helpers.extractQuote({
+			message_id: 20, chat: { id: 1 },
+			text: "ahah",
+			reply_to_message: { message_id: 5, chat: { id: 1 }, sticker: { file_id: "st", emoji: "😏" } },
+		});
+		expect(q).toMatchObject({ kind: "sticker", fileId: "st", emoji: "😏", messageId: 5 });
+	});
+
+	it("cita un luogo con titolo e indirizzo", () => {
+		const q = helpers.extractQuote({
+			message_id: 21, chat: { id: 1 },
+			text: "qui",
+			reply_to_message: {
+				message_id: 6, chat: { id: 1 },
+				venue: { title: "Bar", address: "Piazza 1", location: { latitude: 43, longitude: 12 } },
+			},
+		});
+		expect(q).toMatchObject({ kind: "venue", title: "Bar", address: "Piazza 1", latitude: 43, longitude: 12 });
+	});
+});
+
+describe("pollUpdates — onExtra e onPollAnswer", () => {
+	it("passa una posizione a onExtra", async () => {
+		const controller = new AbortController();
+		const onExtra = vi.fn();
+		let calls = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockImplementation(() => {
+				calls++;
+				if (calls === 1) {
+					return Promise.resolve({
+						ok: true,
+						json: async () => ({
+							ok: true,
+							result: [{
+								update_id: 501,
+								message: {
+									message_id: 3, chat: { id: Number(TEST_CHAT_ID) },
+									from: { id: 999, is_bot: false },
+									location: { latitude: 42.98, longitude: 12.56 },
+								},
+							}],
+						}),
+					});
+				}
+				controller.abort();
+				return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+			}),
+		);
+
+		await helpers.pollUpdates(
+			TEST_TOKEN, TEST_CHAT_ID, 12345, 0,
+			controller.signal, vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn(), onExtra,
+		);
+
+		expect(onExtra).toHaveBeenCalledWith(expect.objectContaining({ kind: "location", latitude: 42.98 }));
+	}, 15000);
+
+	it("passa un poll_answer a onPollAnswer", async () => {
+		const controller = new AbortController();
+		const onPollAnswer = vi.fn();
+		const onMessage = vi.fn();
+		let calls = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockImplementation(() => {
+				calls++;
+				if (calls === 1) {
+					return Promise.resolve({
+						ok: true,
+						json: async () => ({
+							ok: true,
+							result: [{
+								update_id: 502,
+								poll_answer: { poll_id: "p-9", option_ids: [1], user: { first_name: "baltac" } },
+							}],
+						}),
+					});
+				}
+				controller.abort();
+				return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+			}),
+		);
+
+		await helpers.pollUpdates(
+			TEST_TOKEN, TEST_CHAT_ID, 12345, 0,
+			controller.signal, onMessage, vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn(), vi.fn(), onPollAnswer,
+		);
+
+		expect(onMessage).not.toHaveBeenCalled();
+		expect(onPollAnswer).toHaveBeenCalledWith({ pollId: "p-9", optionIds: [1], from: "baltac" });
+	}, 15000);
+});
