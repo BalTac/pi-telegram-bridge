@@ -2,7 +2,7 @@
 
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D18-brightgreen.svg)](package.json)
-[![tests](https://img.shields.io/badge/tests-180%20passing-brightgreen.svg)](#development)
+[![tests](https://img.shields.io/badge/tests-184%20passing-brightgreen.svg)](#development)
 [![pi extension](https://img.shields.io/badge/pi-extension-8b5cf6.svg)](https://github.com/earendil-works/pi)
 
 **Lightweight Telegram control for a single [pi](https://github.com/earendil-works/pi) session.**
@@ -53,9 +53,11 @@ remote control of a coding agent from a phone · BYOK speech recognition.
   inline buttons, `telegram_notify` for structured notifications, `telegram_override` for approvals.
 - **Documents → agent.** A document message (pdf, zip, epub, …) is downloaded into
   `%TEMP%\telegram-docs` and forwarded with its path, MIME type, size and caption.
-- **Local commands and a phone keyboard.** Deterministic commands (`/temp`, `/disco`, `/power`,
-  `/tastiera`, …) are answered by a local script with no agent turn; a persistent reply keyboard
-  runs them with one tap and an inline editor picks which buttons are on.
+- **A configurable phone keyboard.** A persistent reply keyboard with the base commands to drive a
+  pi-agent session (`/status`, `/sum`, `/files`, `/commit`, `/push`, `/help`, plus Stop / Go /
+  Tastiera), an inline editor to turn buttons on and off, and a JSON file (`state/tg/keyboard.json`)
+  where a deployment adds buttons of its own — a command for the agent, or a local script whose
+  stdout is the reply (see *Custom keyboard*).
 - **Never loses a message.** If the agent is mid-run, the message is queued as `followUp` (default) or
   injected as `steer` instead of failing.
 - **Survives restarts.** The Telegram update offset is persisted in the session, so nothing is
@@ -85,7 +87,7 @@ agent session to one chat.
 | STT failure | — | never blocks the pipeline: the file path still reaches the agent |
 | document messages | ignored like any unknown message | downloaded and forwarded with path, MIME type, size and caption |
 | callback queries | skipped by the background poller | routed to the keyboard editor (`onCallback`); unclaimed ones stay with `telegram_ask` |
-| local commands & keyboard | — | `/temp /disco /turno /carte /quake /sogno /power /tastiera` run by a local script, plus a toggleable reply keyboard |
+| reply keyboard | — | persistent keyboard with the base pi-agent commands; a deployment adds its own buttons in `state/tg/keyboard.json` |
 | a transient fetch timeout | process dies (`uncaughtException`) | logged as `unhandledRejection`, the bridge keeps running |
 
 Everything else (polling, `telegram_ask` callback buttons, photo download, `/` commands, offset
@@ -366,22 +368,45 @@ Bridge-only (answered immediately, the agent is not involved):
 | `/status` | `/st` | session status, including the delivery mode |
 | `/help` | `/h`, `/commands` | the command list |
 
-Local commands (answered by the bridge through a local script — immediate, no agent turn; the
-scripts live in the deployment, not in this repository):
+Keyboard (bridge-only):
 
 | command | aliases | what it does |
 |---|---|---|
-| `/temp` | `/t` | temperature, GPU and RAM of the last sample |
-| `/disco` | | free space on `C:` and `D:` |
-| `/turno` | | who is on stage, next turn, rotation |
-| `/carte` | | postcards waiting per persona |
-| `/quake` | | INGV events in the last 15 minutes |
-| `/sogno` | | last dream from the 04:40 diary |
-| `/power` | `/batteria` | power station: SOC, PV, AC output (`/power refresh` reads it live) |
-| `/tastiera` | `/keyboard` | no argument: inline editor; `show` / `hide` for the reply keyboard |
+| `/tastiera` | `/keyboard` | no argument: the inline keyboard editor; `show` / `hide` for the reply keyboard |
 
-The reply keyboard sends the button's label; `buttonFor()` in `src/local-buttons.ts` maps it back
-to its slash command. `/tastiera hide` removes the keyboard; `/tastiera show` brings it back.
+## Custom keyboard
+
+The reply keyboard ships with the base buttons to drive a session: `📊 Status`, `📝 Sum`,
+`📁 Files`, `💾 Commit`, `🚀 Push`, `❓ Help`. The bottom row is fixed: `⏸ Stop`, `▶️ Go`,
+`⚙️ Tastiera` (opens the inline editor, where buttons are toggled on and off and saved).
+
+A deployment adds its own buttons in `state/tg/keyboard.json` (relative to `PI_TELEGRAM_CWD`,
+default the working directory). Copy `keyboard.example.json` and edit:
+
+```json
+{
+  "enabled": ["status", "sum", "temp"],
+  "buttons": [
+    { "id": "demo", "label": "🧪 Demo", "command": "summarise the last hour in three lines" },
+    { "id": "temp", "label": "🌡 Temp", "exec": "python bin/sensors.py temp" },
+    { "id": "power", "label": "🔋 Power", "announce": "reading the meter…",
+      "exec": "python bin/power.py status", "photo": "state/out/power.png" }
+  ]
+}
+```
+
+| field | what it does |
+|---|---|
+| `id` | unique key, used by `enabled` and the editor (`lk:t:<id>`) |
+| `label` | text on the key; a tap sends this text and the bridge maps it back to the button |
+| `command` | what the tap sends: a slash command or a prompt for the agent |
+| `exec` | a shell command the bridge runs itself — no agent turn; stdout is the reply |
+| `announce` | optional: a line sent if `exec` is still running after 2 s |
+| `photo` | optional, with `exec`: an image sent with the stdout as caption |
+
+A button needs `command` or `exec`; a custom `id` replaces a base button with the same id.
+`exec` runs in `PI_TELEGRAM_CWD` with a 60 s timeout; a failure is reported in the chat, not
+swallowed. Base buttons need no configuration at all.
 
 ## Tools exposed to the agent
 
@@ -415,7 +440,7 @@ Telegram  ──long poll──▶  helpers.pollUpdates
 - `src/stt.ts` — transcription provider chain, env driven, never throws.
 - `src/forward.ts` — delivery into the session: idle probe, `steer`/`followUp`, env mode.
 - `src/commands.ts` — slash commands and the menu published to Telegram.
-- `src/local-buttons.ts` — the reply keyboard, its inline editor, the local `/power` chart.
+- `src/local-buttons.ts` — the reply keyboard, its inline editor, the `exec` buttons.
 - `src/tools/telegram.ts` — tool schemas.
 
 ## FAQ
@@ -451,7 +476,7 @@ npm install
 npm test          # vitest: helpers, commands, tools, forward, stt, menu
 ```
 
-180 tests, including the polling loop with a mocked Bot API, voice routing, the delivery probe and
+184 tests, including the polling loop with a mocked Bot API, voice routing, the delivery probe and
 the transcription chain. No network and no bot token needed.
 
 ## Contributing

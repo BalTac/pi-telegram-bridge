@@ -3,6 +3,16 @@
 All notable changes to this fork of `@bytesbrains/pi-telegram-bridge`. The fork starts from upstream
 1.4.1, whose history is not available (the original repository is unreachable).
 
+## Unreleased — a configurable keyboard
+
+- The reply keyboard is data: the bridge ships the base pi-agent buttons (`📊 Status`, `📝 Sum`,
+  `📁 Files`, `💾 Commit`, `🚀 Push`, `❓ Help` plus the fixed Stop / Go / Tastiera row) and a
+  deployment adds its own in `state/tg/keyboard.json` — a `command` for the agent, or an `exec`
+  script whose stdout is the reply (optional `announce` line, optional `photo` caption).
+  Template: `keyboard.example.json`.
+- `/tastiera [show|hide]` stays; the deployment-specific `/temp`, `/disco`, … commands and their
+  scripts are no longer part of the repository — they are a `keyboard.json` away.
+
 ## Unreleased — keyboard, local commands, documents
 
 - **Reply keyboard with local commands** (`src/local-buttons.ts`): a persistent Telegram keyboard

@@ -1,0 +1,17 @@
+{
+  "enabled": ["status", "sum", "files", "commit", "push", "help"],
+  "buttons": [
+    {
+      "id": "demo",
+      "label": "🧪 Demo",
+      "command": "riepiloga in tre righe cosa hai fatto oggi"
+    },
+    {
+      "id": "sensors",
+      "label": "🌡 Sensori",
+      "announce": "Leggo i sensori…",
+      "exec": "python bin/sensors.py",
+      "photo": "state/out/sensors.png"
+    }
+  ]
+}

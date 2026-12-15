@@ -39,7 +39,7 @@ import {
 } from "./tools/telegram";
 import { bridgeLog } from "./helpers";
 import { commandMenu, handleCommand, isPossibleCommand } from "./commands";
-import { buttonFor, handleKeyboardCallback } from "./local-buttons";
+import { findButton, handleKeyboardCallback, runLocalButton } from "./local-buttons";
 import { transcribe } from "./stt";
 import { forwardToAgent, setIdleProbe } from "./forward";
 import {
@@ -205,8 +205,14 @@ export default function telegramBridge(pi: ExtensionAPI) {
 			signal,
 			// onMessage: check for slash commands first, otherwise forward to pi
 			async (rawText: string, quote?: QuotedMessage) => {
-				// Un bottone della tastiera manda la sua etichetta: qui torna il comando.
-				const text = buttonFor(rawText) ?? rawText;
+				// Un bottone della tastiera manda la sua etichetta: qui torna il bottone.
+				// Se ha un `exec`, il ponte lo esegue da solo (nessun turno dell'agente).
+				const hit = findButton(rawText);
+				if (hit?.exec) {
+					await runLocalButton(hit);
+					return;
+				}
+				const text = hit?.command ?? rawText;
 				if (isPossibleCommand(text)) {
 					const result = await handleCommand(text, pi, true);
 					if (result.handled) return; // bridge or agent handled it
@@ -470,7 +476,15 @@ process.on("unhandledRejection", (reason) => {
 						}
 						// Text message
 						if (u.message.text) {
-							const text = buttonFor(u.message.text) ?? u.message.text;
+							const hit = findButton(u.message.text);
+							if (hit?.exec) {
+								await runLocalButton(hit);
+								return {
+									content: [{ type: "text", text: `🔧 Local button: "${hit.label}"` }],
+									details: { message: hit.label, local: true },
+								};
+							}
+							const text = hit?.command ?? u.message.text;
 							// Check for slash commands
 							if (isPossibleCommand(text)) {
 								const result = await handleCommand(text, pi, false);

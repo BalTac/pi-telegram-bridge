@@ -40,6 +40,7 @@
     "AGENTS.md",
     "LICENSE",
     "llms.txt",
+    "keyboard.example.json",
     "CHANGELOG.md",
     "CONTRIBUTING.md",
     ".env.example"

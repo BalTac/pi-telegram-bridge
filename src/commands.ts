@@ -12,7 +12,7 @@ import { sendMsg, getChatId } from "./helpers";
 import * as cp from "node:child_process";
 import * as util from "node:util";
 import { deliverMode, forwardToAgent, setDeliverMode } from "./forward";
-import { runInfoCommand, sendPowerChart } from "./local-buttons";
+import { runKeyboardCommand } from "./local-buttons";
 const execAsync = util.promisify(cp.exec);
 
 // ── Command Definitions ─────────────────────────────────────────────
@@ -147,61 +147,13 @@ const COMMANDS: CommandDef[] = [
 		description: "Show session status",
 		ack: "📊 Checking session status...",
 	},
-	// Locali: script esterno, risposta immediata, nessun turno dell'agente.
-	{
-		name: "/temp",
-		aliases: ["/t"],
-		type: "local",
-		description: "Temperature, GPU e RAM dell'ultimo campione",
-		ack: "",
-	},
-	{
-		name: "/disco",
-		aliases: [],
-		type: "local",
-		description: "Spazio libero su C: e D:",
-		ack: "",
-	},
-	{
-		name: "/turno",
-		aliases: [],
-		type: "local",
-		description: "Chi e in scena, prossimo turno, rotazione",
-		ack: "",
-	},
-	{
-		name: "/carte",
-		aliases: [],
-		type: "local",
-		description: "Cartoline in attesa per personaggio",
-		ack: "",
-	},
-	{
-		name: "/quake",
-		aliases: [],
-		type: "local",
-		description: "Eventi INGV ultimi 15 minuti",
-		ack: "",
-	},
-	{
-		name: "/sogno",
-		aliases: [],
-		type: "local",
-		description: "Ultimo sogno dal diario delle 04:40",
-		ack: "",
-	},
+	// La tastiera del telefono: editor inline, show / hide. I bottoni locali li
+	// dichiara il deployment in state/tg/keyboard.json (vedi keyboard.example.json).
 	{
 		name: "/tastiera",
 		aliases: ["/keyboard"],
 		type: "local",
-		description: "Tastiera del telefono: senza argomento apre l'editor, show / hide",
-		ack: "",
-	},
-	{
-		name: "/power",
-		aliases: ["/batteria"],
-		type: "local",
-		description: "Powerstation AFERIY: SOC, PV, uscita AC (refresh per una lettura vera)",
+		description: "Telegram keyboard: editor, show / hide",
 		ack: "",
 	},
 ];
@@ -393,18 +345,9 @@ export async function handleCommand(
 	}
 
 	if (cmd.type === "local") {
-		// Niente ack: questi comandi rispondono da soli con il risultato. Si passa il
-		// testo intero perché `/tastiera show|hide` porta un argomento.
-		const out = await runInfoCommand(text);
-		// `/power` è un messaggio solo: l'immagine con lo stato come didascalia.
-		// Se il grafico non riesce, il testo parte comunque da solo.
-		const primo = text.trim().split(/\s+/)[0].toLowerCase();
-		if (primo === "/power" || primo === "/batteria") {
-			const inviato = await sendPowerChart(out);
-			if (!inviato && out) await sendMsg(out).catch(() => {});
-			return { handled: true, type: "bridge" };
-		}
-		if (out) await sendMsg(out).catch(() => {});
+		// Niente ack: il comando risponde da solo. Si passa il testo intero perché
+		// `/tastiera show|hide` porta un argomento.
+		if (cmd.name === "/tastiera") await runKeyboardCommand(text);
 		return { handled: true, type: "bridge" };
 	}
 

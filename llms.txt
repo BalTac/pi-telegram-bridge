@@ -20,8 +20,10 @@ https://github.com/BalTac/pi-telegram-bridge
   `telegram_notify`, plus `telegram_status`.
 - Slash commands both sides understand: `/stop`, `/go`, `/sum`, `/redo`, `/skip`, `/files`, `/commit`,
   `/push`, `/issue`, `/deliver`, `/status`, `/help`.
-- Local commands answered by a script with no agent turn: `/temp`, `/disco`, `/turno`, `/carte`,
-  `/quake`, `/sogno`, `/power`, `/tastiera` — plus a toggleable reply keyboard (inline editor).
+- A configurable reply keyboard: base buttons for a pi-agent session (`/status`, `/sum`, `/files`,
+  `/commit`, `/push`, `/help`, plus Stop / Go / Tastiera) and custom buttons from
+  `state/tg/keyboard.json` — a command for the agent, or an `exec` script whose stdout is the reply.
+  Template: `keyboard.example.json`; editor: `/tastiera`.
 - Incoming documents (pdf, zip, epub, …) are downloaded to `%TEMP%\telegram-docs` and forwarded
   with path, MIME type, size and caption.
 
@@ -53,10 +55,10 @@ See `.env.example` for the annotated list.
 - `src/stt.ts` — transcription provider chain
 - `src/forward.ts` — delivery mode and idle probe
 - `src/commands.ts` — slash commands, Telegram command menu
-- `src/local-buttons.ts` — reply keyboard, inline editor, local `/power` chart
+- `src/local-buttons.ts` — reply keyboard, inline editor, `exec` buttons
 - `src/tools/telegram.ts` — tool schemas
 - `skills/telegram-first`, `skills/telegram-voice` — agent skills
-- `src/__tests__` — vitest suite (180 tests, no network needed)
+- `src/__tests__` — vitest suite (184 tests, no network needed)
 
 ## License
 

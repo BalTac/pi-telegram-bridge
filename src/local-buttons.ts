@@ -1,13 +1,25 @@
 /**
- * Bottoni locali della tastiera Telegram + editor della tastiera stessa.
+ * The Telegram reply keyboard, its inline editor, and the buttons that answer locally.
  *
- * Patch locale al fork: vedi `D:\openclaw\.pi-bridge\PATCHES.md` punto 3. Senza il patch
- * in `commands.ts`/`index.ts` il ponte funziona ma i bottoni non esistono; con il reinstall
- * del pacchetto questo file sparisce e va ricopiato.
+ * The keyboard is data: the bridge ships a small set of base buttons that drive a
+ * pi-agent session (status, sum, files, commit, push, help) plus the fixed Stop / Go /
+ * Tastiera row, and a deployment adds its own buttons in `state/tg/keyboard.json`
+ * (under PI_TELEGRAM_CWD). `keyboard.example.json` in the repository root is the template:
  *
- * Le informazioni le produce `D:\openclaw\bin\tg-info.py` (sei sottocomandi, stdlib): il
- * ponte non deve sapere come si legge un file di sensori, e i bottoni devono rispondere in
- * meno di un secondo, senza far partire l'agente.
+ *   {
+ *     "enabled": ["status", "sum", "temp"],
+ *     "buttons": [
+ *       { "id": "temp",  "label": "🌡 Temp",  "exec": "python bin/sensors.py temp" },
+ *       { "id": "power", "label": "🔋 Power", "announce": "reading the meter…",
+ *         "exec": "python bin/power.py status", "photo": "state/out/power.png" }
+ *     ]
+ *   }
+ *
+ * A button is either:
+ *   - command: the text a tap sends (a slash command, or a prompt for the agent);
+ *   - exec:    a shell command the bridge runs itself — no agent turn — and its stdout
+ *              is the reply. Optional "announce" is sent if it still runs after 2 s; optional
+ *              "photo" is sent with the stdout as caption, when the file exists.
  */
 import * as cp from "node:child_process";
 import * as fs from "node:fs";
@@ -17,62 +29,93 @@ import { bridgeLog, sendMsg, sendPhoto, telegramApi } from "./helpers";
 
 const execAsync = util.promisify(cp.exec);
 
-const ROOT = process.env.PI_TELEGRAM_CWD || "D:\\openclaw";
+const ROOT = process.env.PI_TELEGRAM_CWD || process.cwd();
 const STATE = path.join(ROOT, "state", "tg");
 const FILE = path.join(STATE, "keyboard.json");
-const PYTHON = path.join(ROOT, "vision", "venv", "Scripts", "python.exe");
-const INFO = path.join(ROOT, "bin", "tg-info.py");
-// La powerstation parla BLE: `bleak` sta solo nel Python 3.10-32, non nel venv della vision.
-const PYTHON_POWER = "C:\\Program Files (x86)\\Python310-32\\python.exe";
-const POWER_SCRIPT = path.join(ROOT, "bin", "power.py");
-const POWER_CACHE = path.join(ROOT, "state", "power", "last.json");
-const POWER_MAX_AGE = 300;
-
-// Grafico dei flussi: 36 ore è il massimo che resta leggibile su un telefono.
-const CHART_SCRIPT = path.join(ROOT, "bin", "afery-chart.py");
-const CHART_PNG = path.join(ROOT, "state", "tmp", "afery", "power-36h.png");
-const CHART_MAX_AGE = 300;
-// matplotlib sta solo in questo Python (installato con --user), non nel venv della vision.
-const PYTHON_CHART = "C:\\Users\\openclaw\\AppData\\Roaming\\uv\\python\\cpython-3.12.16-windows-x86_64-none\\python.exe";
 
 export interface LocalButton {
 	id: string;
 	label: string;
-	command: string;
+	/** What a tap sends: a slash command or a prompt for the agent. */
+	command?: string;
+	/** A shell command the bridge runs itself; stdout is the reply. */
+	exec?: string;
+	/** An image to send with the stdout as caption (only with exec). */
+	photo?: string;
+	/** A line sent before a slow exec. */
+	announce?: string;
 }
 
-/** I sei bottoni che si possono accendere e spegnere. */
-export const TOGGLES: LocalButton[] = [
-	{ id: "temp", label: "🌡 Temp", command: "/temp" },
-	{ id: "disco", label: "💾 Disco", command: "/disco" },
-	{ id: "turno", label: "🌙 Turno", command: "/turno" },
-	{ id: "carte", label: "✉️ Carte", command: "/carte" },
-	{ id: "quake", label: "⛰ Quake", command: "/quake" },
-	{ id: "sogno", label: "📖 Sogno", command: "/sogno" },
-	{ id: "power", label: "🔋 Power", command: "/power" },
+/** The buttons that drive a pi-agent session from the phone. */
+export const BASE_BUTTONS: LocalButton[] = [
+	{ id: "status", label: "📊 Status", command: "/status" },
+	{ id: "sum", label: "📝 Sum", command: "/sum" },
+	{ id: "files", label: "📁 Files", command: "/files" },
+	{ id: "commit", label: "💾 Commit", command: "/commit" },
+	{ id: "push", label: "🚀 Push", command: "/push" },
+	{ id: "help", label: "❓ Help", command: "/help" },
 ];
 
-/** Riga sempre presente: fermare, proseguire, aprire l'editor. */
-const FIXED_LABELS = ["⏸ Stop", "▶️ Go", "⚙️ Tastiera"];
+/** The row that is always there: stop, go on, open the editor. */
+const FIXED_BUTTONS: LocalButton[] = [
+	{ id: "stop", label: "⏸ Stop", command: "/stop" },
+	{ id: "go", label: "▶️ Go", command: "/go" },
+	{ id: "tastiera", label: "⚙️ Tastiera", command: "/tastiera" },
+];
 
-export const LOCAL_COMMANDS = [...TOGGLES.map((b) => b.command), "/tastiera"];
+function isButton(x: unknown): x is LocalButton {
+	const b = x as Partial<LocalButton> | null;
+	return (
+		!!b &&
+		typeof b.id === "string" &&
+		b.id.length > 0 &&
+		typeof b.label === "string" &&
+		b.label.length > 0 &&
+		(typeof b.command === "string" || typeof b.exec === "string")
+	);
+}
+
+function readConfig(): { enabled?: unknown; buttons?: unknown } {
+	try {
+		return JSON.parse(fs.readFileSync(FILE, "utf8")) as { enabled?: unknown; buttons?: unknown };
+	} catch {
+		return {};
+	}
+}
+
+/** Custom buttons declared in state/tg/keyboard.json ("buttons"), validated. */
+export function customButtons(): LocalButton[] {
+	const raw = readConfig();
+	return Array.isArray(raw.buttons) ? raw.buttons.filter(isButton) : [];
+}
+
+/** Base buttons + deployment buttons, unique by id (a custom id replaces a base one). */
+export function buttons(): LocalButton[] {
+	const out: LocalButton[] = [];
+	for (const b of [...BASE_BUTTONS, ...customButtons()]) {
+		const i = out.findIndex((x) => x.id === b.id);
+		if (i >= 0) out[i] = b;
+		else out.push(b);
+	}
+	return out;
+}
 
 // ── stato su disco ──────────────────────────────────────────────────
 
 export function loadEnabled(): string[] {
-	try {
-		const raw = JSON.parse(fs.readFileSync(FILE, "utf8")) as { enabled?: string[] };
-		if (Array.isArray(raw.enabled)) return raw.enabled.filter((id) => TOGGLES.some((b) => b.id === id));
-	} catch {
-		/* file assente o rotto: si parte da tutti accesi */
+	const raw = readConfig();
+	if (Array.isArray(raw.enabled)) {
+		const known = new Set(buttons().map((b) => b.id));
+		return raw.enabled.map(String).filter((id) => known.has(id));
 	}
-	return TOGGLES.map((b) => b.id);
+	return buttons().map((b) => b.id);
 }
 
 function saveEnabled(enabled: string[]): void {
 	try {
 		fs.mkdirSync(STATE, { recursive: true });
-		fs.writeFileSync(FILE, JSON.stringify({ enabled }, null, 1), "utf8");
+		const raw = readConfig();
+		fs.writeFileSync(FILE, JSON.stringify({ ...raw, enabled }, null, 1), "utf8");
 	} catch (e) {
 		console.warn(`[telegram] tastiera non salvata: ${e instanceof Error ? e.message : e}`);
 	}
@@ -82,31 +125,68 @@ function saveEnabled(enabled: string[]): void {
 
 export function replyMarkup(enabled: string[] = loadEnabled()): object {
 	const rows: { text: string }[][] = [];
-	const on = TOGGLES.filter((b) => enabled.includes(b.id));
+	const on = buttons().filter((b) => enabled.includes(b.id));
 	for (let i = 0; i < on.length; i += 3) {
 		rows.push(on.slice(i, i + 3).map((b) => ({ text: b.label })));
 	}
-	rows.push(FIXED_LABELS.map((text) => ({ text })));
+	rows.push(FIXED_BUTTONS.map((b) => ({ text: b.label })));
 	return { keyboard: rows, resize_keyboard: true, is_persistent: true };
 }
 
 function inlineFor(enabled: string[]): { text: string; callback_data: string }[][] {
-	const rows = TOGGLES.map((b) => [
+	const rows = buttons().map((b) => [
 		{ text: `${enabled.includes(b.id) ? "✅" : "⬜"} ${b.label}`, callback_data: `lk:t:${b.id}` },
 	]);
 	rows.push([{ text: "✔️ Applica", callback_data: "lk:a" }]);
 	return rows;
 }
 
-/** Un bottone della tastiera manda il suo etichetta: qui torna il comando. */
-export function buttonFor(text: string): string | null {
+/** A keyboard button sends its label: here the label becomes the button again. */
+export function findButton(text: string): LocalButton | null {
 	const clean = text.trim();
-	const hit = TOGGLES.find((b) => b.label === clean);
-	if (hit) return hit.command;
-	if (clean === "⏸ Stop") return "/stop";
-	if (clean === "▶️ Go") return "/go";
-	if (clean === "⚙️ Tastiera") return "/tastiera";
-	return null;
+	return [...buttons(), ...FIXED_BUTTONS].find((b) => b.label === clean) ?? null;
+}
+
+/** The text a tap sends, for buttons that talk to the bridge or to the agent. */
+export function buttonFor(text: string): string | null {
+	return findButton(text)?.command ?? null;
+}
+
+/** Runs an `exec` button: stdout is the reply, an optional photo is the message. */
+export async function runLocalButton(btn: LocalButton): Promise<void> {
+	if (!btn.exec) return;
+	// The announce line is sent only if the command is still running after 2 s:
+	// a cached answer needs no warning, a slow sensor does.
+	const timer = btn.announce
+		? setTimeout(() => void sendMsg(btn.announce!).catch(() => {}), 2000)
+		: null;
+	let out = "";
+	try {
+		const { stdout } = await execAsync(btn.exec, {
+			cwd: ROOT,
+			timeout: 60000,
+			windowsHide: true,
+		});
+		out = String(stdout || "").trim();
+	} catch (e) {
+		const err = e as { stdout?: string; message?: string };
+		out =
+			String(err.stdout || "").trim() ||
+			`errore nel comando ${btn.id}: ${(err.message ?? String(e)).slice(0, 200)}`;
+	} finally {
+		if (timer) clearTimeout(timer);
+	}
+	bridgeLog(`tastiera: eseguito ${btn.id}`);
+	if (btn.photo && fs.existsSync(btn.photo)) {
+		const caption = out.length > 1000 ? `${out.slice(0, 997)}…` : out;
+		try {
+			await sendPhoto(btn.photo, caption || btn.label);
+			return;
+		} catch (e) {
+			bridgeLog(`tastiera: foto ${btn.id} fallita: ${e instanceof Error ? e.message : e}`);
+		}
+	}
+	await sendMsg(out || "nessun dato").catch(() => {});
 }
 
 export async function openKeyboardEditor(): Promise<void> {
@@ -114,13 +194,14 @@ export async function openKeyboardEditor(): Promise<void> {
 	await sendMsg("⌨️ Tastiera attuale", replyMarkup(enabled)).catch(() => {});
 	await sendMsg(
 		"<b>Tastiera</b>\nTocca un bottone per accenderlo o spegnerlo, poi <b>Applica</b>.\n" +
-			"La riga Stop · Go · Tastiera resta sempre.",
+			"La riga Stop · Go · Tastiera resta sempre.\n" +
+			"Altri bottoni: <code>state/tg/keyboard.json</code> (template: keyboard.example.json).",
 		{ inline_keyboard: inlineFor(enabled) },
 		"HTML",
 	).catch(() => {});
 }
 
-/** Gestisce i callback `lk:` dell'editor. Ritorna true se il callback era nostro. */
+/** Handles the `lk:` callbacks of the keyboard editor. Returns true if it was ours. */
 export async function handleKeyboardCallback(cq: {
 	id: string;
 	data?: string;
@@ -140,9 +221,6 @@ export async function handleKeyboardCallback(cq: {
 				callback_query_id: cq.id,
 				text: was ? `spento: ${id}` : `acceso: ${id}`,
 			});
-			// telegramApi manda un corpo JSON: qui passiamo l'oggetto. Telegram accetta
-			// anche la stringa (sendMsg la usa così e funziona), ma l'oggetto è la forma
-			// dichiarata dall'API e non lascia dubbi sul doppio passaggio.
 			await telegramApi("editMessageReplyMarkup", {
 				chat_id: cq.message?.chat.id,
 				message_id: cq.message?.message_id,
@@ -165,80 +243,7 @@ export async function handleKeyboardCallback(cq: {
 	return true;
 }
 
-// ── esecuzione delle informazioni ───────────────────────────────────
-
-/** Età della cache in secondi; Infinity se non c'è. */
-function cacheAge(): number {
-	try {
-		return (Date.now() - fs.statSync(POWER_CACHE).mtimeMs) / 1000;
-	} catch {
-		return Number.POSITIVE_INFINITY;
-	}
-}
-
-/**
- * `/power` = stato della powerstation, sola lettura.
- * Una lettura BLE costa ~5 s (connessione + un blocco di 85 registri), quindi si mostra la
- * cache se è fresca e si avvisa prima di una lettura vera, sennò il silenzio sembra un guasto.
- */
-async function powerStatus(arg?: string): Promise<string> {
-	const forza = !!arg && /^(refresh|live|ora)$/i.test(arg);
-	const stantia = forza || cacheAge() > POWER_MAX_AGE;
-	if (stantia) await sendMsg("🔋 Leggo la powerstation (~5 s)…").catch(() => {});
-	try {
-		const { stdout } = await execAsync(
-			`"${PYTHON_POWER}" "${POWER_SCRIPT}"${forza ? " --refresh" : ""}`,
-			{ timeout: 60000, windowsHide: true },
-		);
-		return String(stdout || "").trim() || "nessun dato";
-	} catch (e) {
-		const msg = e instanceof Error ? e.message : String(e);
-		const out = (e as { stdout?: string }).stdout;
-		return String(out || "").trim() || `powerstation: ${msg.slice(0, 200)}`;
-	}
-}
-
-/**
- * Manda il grafico dei flussi accanto allo stato di `/power`.
- * Si rigenera solo se il PNG ha più di CHART_MAX_AGE secondi: una volta ogni tanto
- * costa 3-4 s di matplotlib, le altre volte si riallega lo stesso file.
- * Non deve mai far fallire il comando: il testo è già arrivato, il grafico è un di più.
- */
-export async function sendPowerChart(caption?: string): Promise<boolean> {
-	try {
-		let fresco = false;
-		try {
-			const st = fs.statSync(CHART_PNG);
-			fresco = Date.now() - st.mtimeMs < CHART_MAX_AGE * 1000;
-		} catch {
-			fresco = false;
-		}
-		if (!fresco) {
-			fs.mkdirSync(path.dirname(CHART_PNG), { recursive: true });
-			await execAsync(
-				`"${PYTHON_CHART}" "${CHART_SCRIPT}" 36 "${CHART_PNG}"`,
-				{ timeout: 120000, windowsHide: true },
-			);
-		}
-		// Un messaggio solo: immagine + stato come didascalia. Telegram taglia le
-		// didascalie a 1024 caratteri: il testo di /power ne usa ~250, ma la siepe resta.
-		const testo = caption?.trim();
-		const didascalia = testo
-			? testo.length > 1000
-				? `${testo.slice(0, 997)}…`
-				: testo
-			: "📈 flussi delle ultime 36 ore";
-		await sendPhoto(CHART_PNG, didascalia);
-		bridgeLog("grafico /power inviato");
-		return true;
-	} catch (e) {
-		const msg = e instanceof Error ? e.message : String(e);
-		bridgeLog(`grafico /power fallito: ${msg.slice(0, 200)}`);
-		return false;
-	}
-}
-
-/** `/tastiera show` rimette i bottoni, `/tastiera hide` la toglie, senza argomento apre l'editor. */
+/** `/tastiera show` puts the buttons back, `/tastiera hide` removes them, no argument opens the editor. */
 export function keyboardAction(sub?: string): "show" | "hide" | "editor" {
 	const s = (sub ?? "").trim().toLowerCase();
 	if (s === "hide" || s === "off") return "hide";
@@ -262,23 +267,8 @@ async function keyboardCommand(sub?: string): Promise<void> {
 	await openKeyboardEditor();
 }
 
-export async function runInfoCommand(command: string): Promise<string> {
-	const [head, ...args] = command.trim().split(/\s+/);
-	const cmd = (head ?? "").toLowerCase();
-	if (cmd === "/tastiera" || cmd === "/keyboard") {
-		await keyboardCommand(args[0]);
-		return "";
-	}
-	const name = cmd.replace(/^\//, "");
-	if (name === "power") return await powerStatus(args[0]);
-	try {
-		const { stdout } = await execAsync(`"${PYTHON}" "${INFO}" ${name}`, {
-			timeout: 20000,
-			windowsHide: true,
-		});
-		return String(stdout || "").trim() || "nessun dato";
-	} catch (e) {
-		const msg = e instanceof Error ? e.message : String(e);
-		return `errore nel comando ${name}: ${msg.slice(0, 200)}`;
-	}
+/** Handler for the `/tastiera [show|hide]` slash command. */
+export async function runKeyboardCommand(text: string): Promise<void> {
+	const sub = text.trim().split(/\s+/)[1];
+	await keyboardCommand(sub);
 }
