@@ -134,7 +134,9 @@ export default function telegramBridge(pi: ExtensionAPI) {
 					? ".ogg"
 					: quote.kind === "audio"
 						? ".mp3"
-						: ".mp4";
+						: quote.kind === "sticker"
+							? ".webp"
+							: ".mp4";
 		const dir = path.join(os.tmpdir(), "telegram-photos");
 		const dest = path.join(dir, `quoted_${quote.messageId}_${Date.now()}${ext}`);
 		const got = await downloadFile(quote.fileId, dest);
