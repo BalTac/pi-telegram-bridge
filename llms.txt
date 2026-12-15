@@ -20,6 +20,10 @@ https://github.com/BalTac/pi-telegram-bridge
   `telegram_notify`, plus `telegram_status`.
 - Slash commands both sides understand: `/stop`, `/go`, `/sum`, `/redo`, `/skip`, `/files`, `/commit`,
   `/push`, `/issue`, `/deliver`, `/status`, `/help`.
+- Local commands answered by a script with no agent turn: `/temp`, `/disco`, `/turno`, `/carte`,
+  `/quake`, `/sogno`, `/power`, `/tastiera` — plus a toggleable reply keyboard (inline editor).
+- Incoming documents (pdf, zip, epub, …) are downloaded to `%TEMP%\telegram-docs` and forwarded
+  with path, MIME type, size and caption.
 
 ## Install
 
@@ -49,9 +53,10 @@ See `.env.example` for the annotated list.
 - `src/stt.ts` — transcription provider chain
 - `src/forward.ts` — delivery mode and idle probe
 - `src/commands.ts` — slash commands, Telegram command menu
+- `src/local-buttons.ts` — reply keyboard, inline editor, local `/power` chart
 - `src/tools/telegram.ts` — tool schemas
 - `skills/telegram-first`, `skills/telegram-voice` — agent skills
-- `src/__tests__` — vitest suite (139 tests, no network needed)
+- `src/__tests__` — vitest suite (180 tests, no network needed)
 
 ## License
 

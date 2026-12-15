@@ -852,3 +852,112 @@ describe("sanitizeHtml", () => {
     expect(helpers.sanitizeHtml("a &amp; b")).toBe("a &amp; b");
   });
 });
+
+// ── documents and callbacks (patches of 2026-12-06 / 2026-12-14) ──
+
+describe("updateKind", () => {
+	it("reports a document as documento, not IGNORATO", () => {
+		expect(helpers.updateKind({ document: { file_id: "doc-1" } })).toBe("documento");
+	});
+});
+
+describe("pollUpdates — documents and callbacks", () => {
+	it("hands a document to onDocument with its metadata", async () => {
+		const controller = new AbortController();
+		const onUpdateId = vi.fn();
+		const onDocument = vi.fn();
+
+		let calls = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockImplementation(() => {
+				calls++;
+				if (calls === 1) {
+					return Promise.resolve({
+						ok: true,
+						json: async () => ({
+							ok: true,
+							result: [
+								{
+									update_id: 401,
+									message: {
+										message_id: 2,
+										chat: { id: Number(TEST_CHAT_ID) },
+										from: { id: 999, is_bot: false },
+										caption: "leggi questo",
+										document: {
+											file_id: "doc-1",
+											file_name: "allegato.pdf",
+											mime_type: "application/pdf",
+											file_size: 240000,
+										},
+									},
+								},
+							],
+						}),
+					});
+				}
+				controller.abort();
+				return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+			}),
+		);
+
+		await helpers.pollUpdates(
+			TEST_TOKEN, TEST_CHAT_ID, 12345, 0,
+			controller.signal, vi.fn(), vi.fn(), vi.fn(), onUpdateId, vi.fn(), onDocument,
+		);
+
+		expect(onDocument).toHaveBeenCalledWith({
+			file_id: "doc-1",
+			file_name: "allegato.pdf",
+			mime_type: "application/pdf",
+			file_size: 240000,
+			caption: "leggi questo",
+		});
+		expect(onUpdateId).toHaveBeenCalledWith(401);
+	}, 15000);
+
+	it("passes a callback_query to onCallback when provided", async () => {
+		const controller = new AbortController();
+		const onMessage = vi.fn();
+		const onCallback = vi.fn();
+
+		let calls = 0;
+		vi.stubGlobal(
+			"fetch",
+			vi.fn().mockImplementation(() => {
+				calls++;
+				if (calls === 1) {
+					return Promise.resolve({
+						ok: true,
+						json: async () => ({
+							ok: true,
+							result: [
+								{
+									update_id: 402,
+									callback_query: {
+										id: "cb-1",
+										data: "lk:t:temp",
+										message: { message_id: 7, chat: { id: Number(TEST_CHAT_ID) } },
+									},
+								},
+							],
+						}),
+					});
+				}
+				controller.abort();
+				return Promise.reject(Object.assign(new Error("aborted"), { name: "AbortError" }));
+			}),
+		);
+
+		await helpers.pollUpdates(
+			TEST_TOKEN, TEST_CHAT_ID, 12345, 0,
+			controller.signal, onMessage, vi.fn(), vi.fn(), vi.fn(), onCallback,
+		);
+
+		expect(onMessage).not.toHaveBeenCalled();
+		expect(onCallback).toHaveBeenCalledWith(
+			expect.objectContaining({ id: "cb-1", data: "lk:t:temp" }),
+		);
+	}, 15000);
+});

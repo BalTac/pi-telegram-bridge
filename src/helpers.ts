@@ -86,6 +86,8 @@ export function bridgeLog(line: string): void {
 export function updateKind(m: Record<string, unknown>): string {
 	if (m.voice) return "voce";
 	if (m.photo) return "foto";
+	// PATCH LOCALE 2026-12-14: i documenti hanno un gestore, non sono piu' "scartati".
+	if (m.document) return "documento";
 	if (m.text) return `testo ${String(m.text).length} char`;
 	for (const k of ["audio", "document", "video", "video_note", "animation", "sticker",
 		"location", "contact", "poll", "dice", "story"]) {
@@ -477,13 +479,36 @@ export async function pollUpdates(
 	onPhoto: (photoId: string, caption?: string, quote?: QuotedMessage) => void,
 	onVoice: (fileId: string, duration?: number, quote?: QuotedMessage) => void,
 	onUpdateId: (id: number) => void,
+	/** Callback query (bottoni inline). Se assente, i callback vengono scartati. */
+	onCallback?: (cq: {
+		id: string;
+		data?: string;
+		message?: { message_id: number; chat: { id: number } };
+	}) => void,
+	/** Documento (pdf, zip, txt, epub…). Se assente, i documenti vengono scartati. */
+	onDocument?: (
+		doc: {
+			file_id: string;
+			file_name?: string;
+			mime_type?: string;
+			file_size?: number;
+			caption?: string;
+		},
+		quote?: QuotedMessage,
+	) => void,
 ): Promise<void> {
 	while (!signal.aborted) {
 		try {
 			const res = await fetch(`${BASE_URL}${token}/getUpdates`, {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
-				body: JSON.stringify({ offset: lastUpdateId + 1, timeout: 10 }),
+				// allowed_updates esplicito: getWebhookInfo del bot riportava solo
+				// ["message"], cioè i callback dei bottoni non venivano nemmeno consegnati.
+				body: JSON.stringify({
+					offset: lastUpdateId + 1,
+					timeout: 10,
+					allowed_updates: ["message", "callback_query"],
+				}),
 				signal,
 			});
 			if (!res.ok) {
@@ -505,8 +530,27 @@ export async function pollUpdates(
 			for (const u of data.result) {
 				lastUpdateId = u.update_id;
 				onUpdateId(lastUpdateId);
-				// Skip callback queries (handled by telegram_ask)
-				if (u.callback_query) continue;
+				// Callback query (bottoni inline): se c'è un gestore, passa di lì;
+				// i callback non reclamati restano a telegram_ask.
+				if (u.callback_query) {
+					bridgeLog(
+						`callback: ${String((u.callback_query as { data?: string }).data ?? "?")}`,
+					);
+					if (onCallback) {
+						try {
+							onCallback(
+								u.callback_query as {
+									id: string;
+									data?: string;
+									message?: { message_id: number; chat: { id: number } };
+								},
+							);
+						} catch {
+							/* un callback rotto non deve fermare il poller */
+						}
+					}
+					continue;
+				}
 				// Process messages from the configured chat, not from our bot
 				if (
 					u.message &&
@@ -530,6 +574,22 @@ export async function pollUpdates(
 						const q = extractQuote(u.message);
 						if (q) onPhoto(largest.file_id, u.message.caption, q);
 						else onPhoto(largest.file_id, u.message.caption);
+						continue;
+					}
+					// Document message (pdf, zip, txt, epub, docx…). PATCH LOCALE 2026-12-14:
+					// senza questo ramo il file cadeva nel "scartato senza gestore" e il
+					// file_id andava perso (l'offset avanzava: irrecuperabile).
+					if (u.message.document && onDocument) {
+						const q = extractQuote(u.message);
+						const doc = {
+							file_id: u.message.document.file_id,
+							file_name: u.message.document.file_name,
+							mime_type: u.message.document.mime_type,
+							file_size: u.message.document.file_size,
+							caption: u.message.caption,
+						};
+						if (q) onDocument(doc, q);
+						else onDocument(doc);
 						continue;
 					}
 					// Text message

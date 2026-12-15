@@ -3,6 +3,24 @@
 All notable changes to this fork of `@bytesbrains/pi-telegram-bridge`. The fork starts from upstream
 1.4.1, whose history is not available (the original repository is unreachable).
 
+## Unreleased — keyboard, local commands, documents
+
+- **Reply keyboard with local commands** (`src/local-buttons.ts`): a persistent Telegram keyboard
+  with deterministic buttons (`/temp`, `/disco`, `/turno`, `/carte`, `/quake`, `/sogno`, `/power`)
+  plus `/stop`, `/go` and `/tastiera`. Buttons send their label; `buttonFor()` maps it back to the
+  command. `/tastiera` opens an inline editor that toggles each button; `/tastiera show|hide`
+  shows or removes the keyboard.
+- **Callback queries reach the keyboard**: `pollUpdates()` asks for `allowed_updates:
+  ["message", "callback_query"]` and takes an optional `onCallback`; unclaimed callbacks stay with
+  `telegram_ask`. The inline editor works from the background poller too, not only from a tool call.
+- **Documents**: a `message.document` is downloaded to `%TEMP%\telegram-docs` and forwarded to the
+  agent with path, MIME type, size and caption; `updateKind()` reports it as `documento` instead of
+  dropping it as unknown.
+- **A transient network failure no longer kills the process**: an `unhandledRejection` handler logs
+  the error and keeps the bridge alive (a Telegram fetch timeout used to make pi exit).
+- **`/power` is one message**: the 36 h chart with the status as caption; text alone only if the
+  chart fails.
+
 ## Unreleased — formatting that arrives readable
 
 - `sendMsg()` used to pass `parse_mode: undefined`, so any `<b>`, `<i>`, `<code>` the agent wrote

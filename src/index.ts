@@ -37,7 +37,9 @@ import {
 	sendFileSchema,
 	voiceTriggerSchema,
 } from "./tools/telegram";
+import { bridgeLog } from "./helpers";
 import { commandMenu, handleCommand, isPossibleCommand } from "./commands";
+import { buttonFor, handleKeyboardCallback } from "./local-buttons";
 import { transcribe } from "./stt";
 import { forwardToAgent, setIdleProbe } from "./forward";
 import {
@@ -202,7 +204,9 @@ export default function telegramBridge(pi: ExtensionAPI) {
 			lastUpdateId,
 			signal,
 			// onMessage: check for slash commands first, otherwise forward to pi
-			async (text: string, quote?: QuotedMessage) => {
+			async (rawText: string, quote?: QuotedMessage) => {
+				// Un bottone della tastiera manda la sua etichetta: qui torna il comando.
+				const text = buttonFor(rawText) ?? rawText;
 				if (isPossibleCommand(text)) {
 					const result = await handleCommand(text, pi, true);
 					if (result.handled) return; // bridge or agent handled it
@@ -263,7 +267,15 @@ export default function telegramBridge(pi: ExtensionAPI) {
 				const body = stt.text
 					? `🎙️ Voice from Telegram (${seconds}s, transcript via ${stt.provider})\nTranscript: ${stt.text}\nPath: ${result}${intent}`
 					: `🎙️ Voice from Telegram (${seconds}s)\nPath: ${result}\n(no transcript: ${stt.error ?? "STT not configured"}. Transcribe the file yourself if you need the words.)`;
+				// Traccia del passaggio voce: senza queste due righe, un vocale che non
+				// arriva all'agente lascia solo la riga «in arrivo» e nessuna spiegazione.
+				bridgeLog(
+					stt.text
+						? `voce trascritta (${stt.text.length} char, ${stt.provider})`
+						: `voce NON trascritta: ${stt.error ?? "motivo sconosciuto"}`,
+				);
 				await forwardToAgent(pi, `${ORIGIN_PREFIX()} ${quoted}${body}`);
+				bridgeLog("voce inoltrata all'agente");
 				await sendMsg(
 					stt.text
 						? `🎙️ Heard: _${stt.text.slice(0, 120)}_`
@@ -277,10 +289,68 @@ export default function telegramBridge(pi: ExtensionAPI) {
 				lastUpdateId = id;
 				pi.appendEntry("tg-last-update", { update_id: id });
 			},
+			// onCallback: i bottoni dell'editor tastiera (`lk:`). Senza questo, il
+			// poller in background li scarta e i tocchi sembrano morti.
+			(cq) => {
+				void handleKeyboardCallback(cq).catch(() => {});
+			},
+			// onDocument: PATCH LOCALE 2026-12-14. Scarica il file in
+			// %TEMP%\telegram-docs e lo passa all'agente col percorso.
+			async (
+				doc: {
+					file_id: string;
+					file_name?: string;
+					mime_type?: string;
+					file_size?: number;
+					caption?: string;
+				},
+				quote?: QuotedMessage,
+			) => {
+				const timestamp = Date.now();
+				const docDir = path.join(os.tmpdir(), "telegram-docs");
+				await fsPromises.mkdir(docDir, { recursive: true }).catch(() => {});
+				const safeName = (doc.file_name || `document_${timestamp}`)
+					.replace(/[\\/:*?"<>|\s]+/g, "_")
+					.slice(-120);
+				const destPath = path.join(docDir, `${timestamp}_${safeName}`);
+				const quoted = await quoteBlock(quote);
+				const result = await downloadFile(doc.file_id, destPath);
+				const captionText = doc.caption ? `\nCaption: "${doc.caption}"` : "";
+				if (!result) {
+					bridgeLog(`documento NON scaricato: ${doc.file_name ?? doc.file_id}`);
+					await forwardToAgent(
+						pi,
+						`${ORIGIN_PREFIX()} ${quoted}📄 Document received from Telegram but could not be downloaded.${captionText}`,
+					);
+					await sendMsg("⚠️ Could not download your document.");
+					return;
+				}
+				const meta = [
+					doc.mime_type ?? "",
+					doc.file_size ? `${Math.round(doc.file_size / 1024)} KB` : "",
+				]
+					.filter(Boolean)
+					.join(" · ");
+				bridgeLog(`documento scaricato: ${result}`);
+				await forwardToAgent(
+					pi,
+					`${ORIGIN_PREFIX()} ${quoted}📄 Document received from Telegram\nPath: ${result}${meta ? `\n${meta}` : ""}${captionText}\n\nUse read("${result}") to open it.`,
+				);
+				await sendMsg(`📄 Document received: _${doc.file_name ?? "file"}_`);
+			},
 		);
 	}
 
-	// ── Tools ───────────────────────────────────────────────────────
+	// Una `fetch` che scade (Telegram irraggiungibile, Wi-Fi che cade) è un evento normale.
+// Senza un gestore, Node la trasforma in uncaughtException e pi esce: successo il 7/12/2026,
+// con i bottoni della tastiera che sembravano morti mentre il processo era già andato.
+// Registrare qui un gestore impedisce quella conversione: si logga e si va avanti.
+process.on("unhandledRejection", (reason) => {
+	const msg = reason instanceof Error ? `${reason.name}: ${reason.message}` : String(reason);
+	bridgeLog(`unhandledRejection (ignorata): ${msg}`);
+});
+
+// ── Tools ───────────────────────────────────────────────────────
 
 	// telegram_listen
 	pi.registerTool({
@@ -333,7 +403,22 @@ export default function telegramBridge(pi: ExtensionAPI) {
 				for (const u of data.result) {
 					lastUpdateId = u.update_id;
 					pi.appendEntry("tg-last-update", { update_id: lastUpdateId });
-					if (u.callback_query) continue;
+					if (u.callback_query) {
+						// I callback dell'editor tastiera (`lk:`) si gestiscono qui; gli altri
+						// restano a pollReply, che li consuma durante una domanda.
+						try {
+							await handleKeyboardCallback(
+								u.callback_query as {
+									id: string;
+									data?: string;
+									message?: { message_id: number; chat: { id: number } };
+								},
+							);
+						} catch {
+							/* un callback rotto non deve fermare il ponte */
+						}
+						continue;
+					}
 					if (u.message && String(u.message.chat.id) === chatId) {
 						if (u.message.from?.is_bot || u.message.from?.id === botId)
 							continue;
@@ -385,7 +470,7 @@ export default function telegramBridge(pi: ExtensionAPI) {
 						}
 						// Text message
 						if (u.message.text) {
-							const text = u.message.text;
+							const text = buttonFor(u.message.text) ?? u.message.text;
 							// Check for slash commands
 							if (isPossibleCommand(text)) {
 								const result = await handleCommand(text, pi, false);

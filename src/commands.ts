@@ -12,6 +12,7 @@ import { sendMsg, getChatId } from "./helpers";
 import * as cp from "node:child_process";
 import * as util from "node:util";
 import { deliverMode, forwardToAgent, setDeliverMode } from "./forward";
+import { runInfoCommand, sendPowerChart } from "./local-buttons";
 const execAsync = util.promisify(cp.exec);
 
 // ── Command Definitions ─────────────────────────────────────────────
@@ -19,7 +20,7 @@ const execAsync = util.promisify(cp.exec);
 interface CommandDef {
 	name: string;
 	aliases: string[];
-	type: "bridge" | "agent";
+	type: "bridge" | "agent" | "local";
 	description: string;
 	/** For agent-type commands: structured instruction injected to the agent */
 	inject?: string;
@@ -145,6 +146,63 @@ const COMMANDS: CommandDef[] = [
 		type: "bridge",
 		description: "Show session status",
 		ack: "📊 Checking session status...",
+	},
+	// Locali: script esterno, risposta immediata, nessun turno dell'agente.
+	{
+		name: "/temp",
+		aliases: ["/t"],
+		type: "local",
+		description: "Temperature, GPU e RAM dell'ultimo campione",
+		ack: "",
+	},
+	{
+		name: "/disco",
+		aliases: [],
+		type: "local",
+		description: "Spazio libero su C: e D:",
+		ack: "",
+	},
+	{
+		name: "/turno",
+		aliases: [],
+		type: "local",
+		description: "Chi e in scena, prossimo turno, rotazione",
+		ack: "",
+	},
+	{
+		name: "/carte",
+		aliases: [],
+		type: "local",
+		description: "Cartoline in attesa per personaggio",
+		ack: "",
+	},
+	{
+		name: "/quake",
+		aliases: [],
+		type: "local",
+		description: "Eventi INGV ultimi 15 minuti",
+		ack: "",
+	},
+	{
+		name: "/sogno",
+		aliases: [],
+		type: "local",
+		description: "Ultimo sogno dal diario delle 04:40",
+		ack: "",
+	},
+	{
+		name: "/tastiera",
+		aliases: ["/keyboard"],
+		type: "local",
+		description: "Tastiera del telefono: senza argomento apre l'editor, show / hide",
+		ack: "",
+	},
+	{
+		name: "/power",
+		aliases: ["/batteria"],
+		type: "local",
+		description: "Powerstation AFERIY: SOC, PV, uscita AC (refresh per una lettura vera)",
+		ack: "",
 	},
 ];
 
@@ -332,6 +390,22 @@ export async function handleCommand(
 	// Send acknowledgment
 	if (sendAck && cmd.ack) {
 		await sendMsg(cmd.ack).catch(() => {});
+	}
+
+	if (cmd.type === "local") {
+		// Niente ack: questi comandi rispondono da soli con il risultato. Si passa il
+		// testo intero perché `/tastiera show|hide` porta un argomento.
+		const out = await runInfoCommand(text);
+		// `/power` è un messaggio solo: l'immagine con lo stato come didascalia.
+		// Se il grafico non riesce, il testo parte comunque da solo.
+		const primo = text.trim().split(/\s+/)[0].toLowerCase();
+		if (primo === "/power" || primo === "/batteria") {
+			const inviato = await sendPowerChart(out);
+			if (!inviato && out) await sendMsg(out).catch(() => {});
+			return { handled: true, type: "bridge" };
+		}
+		if (out) await sendMsg(out).catch(() => {});
+		return { handled: true, type: "bridge" };
 	}
 
 	if (cmd.type === "bridge") {

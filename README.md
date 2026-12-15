@@ -2,7 +2,7 @@
 
 [![license](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![node](https://img.shields.io/badge/node-%3E%3D18-brightgreen.svg)](package.json)
-[![tests](https://img.shields.io/badge/tests-139%20passing-brightgreen.svg)](#development)
+[![tests](https://img.shields.io/badge/tests-180%20passing-brightgreen.svg)](#development)
 [![pi extension](https://img.shields.io/badge/pi-extension-8b5cf6.svg)](https://github.com/earendil-works/pi)
 
 **Lightweight Telegram control for a single [pi](https://github.com/earendil-works/pi) session.**
@@ -51,6 +51,11 @@ remote control of a coding agent from a phone · BYOK speech recognition.
   agent's own tools (MCP).
 - **Agent → phone.** `telegram_send` with Markdown, `telegram_ask` that blocks on a human answer with
   inline buttons, `telegram_notify` for structured notifications, `telegram_override` for approvals.
+- **Documents → agent.** A document message (pdf, zip, epub, …) is downloaded into
+  `%TEMP%\telegram-docs` and forwarded with its path, MIME type, size and caption.
+- **Local commands and a phone keyboard.** Deterministic commands (`/temp`, `/disco`, `/power`,
+  `/tastiera`, …) are answered by a local script with no agent turn; a persistent reply keyboard
+  runs them with one tap and an inline editor picks which buttons are on.
 - **Never loses a message.** If the agent is mid-run, the message is queued as `followUp` (default) or
   injected as `steer` instead of failing.
 - **Survives restarts.** The Telegram update offset is persisted in the session, so nothing is
@@ -78,6 +83,10 @@ agent session to one chat.
 | replies from the `telegram_send` tool | sent as plain text | sent with Telegram Markdown parse |
 | forwarded message prefix | none | configurable, default `[telegram]` (lets the agent tell who is talking) |
 | STT failure | — | never blocks the pipeline: the file path still reaches the agent |
+| document messages | ignored like any unknown message | downloaded and forwarded with path, MIME type, size and caption |
+| callback queries | skipped by the background poller | routed to the keyboard editor (`onCallback`); unclaimed ones stay with `telegram_ask` |
+| local commands & keyboard | — | `/temp /disco /turno /carte /quake /sogno /power /tastiera` run by a local script, plus a toggleable reply keyboard |
+| a transient fetch timeout | process dies (`uncaughtException`) | logged as `unhandledRejection`, the bridge keeps running |
 
 Everything else (polling, `telegram_ask` callback buttons, photo download, `/` commands, offset
 persistence across sessions, `telegram_override`, `telegram_status`) behaves as upstream.
@@ -357,6 +366,23 @@ Bridge-only (answered immediately, the agent is not involved):
 | `/status` | `/st` | session status, including the delivery mode |
 | `/help` | `/h`, `/commands` | the command list |
 
+Local commands (answered by the bridge through a local script — immediate, no agent turn; the
+scripts live in the deployment, not in this repository):
+
+| command | aliases | what it does |
+|---|---|---|
+| `/temp` | `/t` | temperature, GPU and RAM of the last sample |
+| `/disco` | | free space on `C:` and `D:` |
+| `/turno` | | who is on stage, next turn, rotation |
+| `/carte` | | postcards waiting per persona |
+| `/quake` | | INGV events in the last 15 minutes |
+| `/sogno` | | last dream from the 04:40 diary |
+| `/power` | `/batteria` | power station: SOC, PV, AC output (`/power refresh` reads it live) |
+| `/tastiera` | `/keyboard` | no argument: inline editor; `show` / `hide` for the reply keyboard |
+
+The reply keyboard sends the button's label; `buttonFor()` in `src/local-buttons.ts` maps it back
+to its slash command. `/tastiera hide` removes the keyboard; `/tastiera show` brings it back.
+
 ## Tools exposed to the agent
 
 `telegram_listen` · `telegram_send` · `telegram_ask` (blocking, with option buttons) ·
@@ -376,6 +402,7 @@ phrases that make the agent answer with audio).
 Telegram  ──long poll──▶  helpers.pollUpdates
                              │  text ───────────▶ pi.sendUserMessage (origin prefix)
                              │  photo ──────────▶ download + path
+                             │  document ───────▶ download + path
                              └  voice ──────────▶ download
                                                     │
                               stt.ts chain: http → cmd → agent
@@ -388,6 +415,7 @@ Telegram  ──long poll──▶  helpers.pollUpdates
 - `src/stt.ts` — transcription provider chain, env driven, never throws.
 - `src/forward.ts` — delivery into the session: idle probe, `steer`/`followUp`, env mode.
 - `src/commands.ts` — slash commands and the menu published to Telegram.
+- `src/local-buttons.ts` — the reply keyboard, its inline editor, the local `/power` chart.
 - `src/tools/telegram.ts` — tool schemas.
 
 ## FAQ
@@ -423,7 +451,7 @@ npm install
 npm test          # vitest: helpers, commands, tools, forward, stt, menu
 ```
 
-139 tests, including the polling loop with a mocked Bot API, voice routing, the delivery probe and
+180 tests, including the polling loop with a mocked Bot API, voice routing, the delivery probe and
 the transcription chain. No network and no bot token needed.
 
 ## Contributing
