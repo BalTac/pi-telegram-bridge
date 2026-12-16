@@ -203,6 +203,7 @@ export async function downloadFile(fileId: string, destPath: string): Promise<st
 export async function sendPhoto(
 	photoPath: string,
 	caption?: string,
+	replyMarkup?: Record<string, unknown>,
 ): Promise<number> {
 	const fs = await import("node:fs/promises");
 	let fileData: Buffer;
@@ -228,6 +229,9 @@ export async function sendPhoto(
 		formData.set("caption", caption);
 		formData.set("parse_mode", "HTML");
 	}
+	if (replyMarkup) {
+		formData.set("reply_markup", JSON.stringify(replyMarkup));
+	}
 
 	const url = `${BASE_URL}${token}/sendPhoto`;
 	const res = await fetch(url, {
@@ -239,7 +243,7 @@ export async function sendPhoto(
 		const errText = await res.text();
 		// Retry without caption if parse_mode caused a 400
 		if (caption && res.status === 400 && (errText.includes("parse") || errText.includes("entity"))) {
-			return sendPhoto(photoPath);
+			return sendPhoto(photoPath, undefined, replyMarkup);
 		}
 		throw new Error(`sendPhoto failed: ${res.status} ${errText}`);
 	}
@@ -249,6 +253,46 @@ export async function sendPhoto(
 		result: { message_id: number };
 	};
 	return data.result.message_id;
+}
+
+/**
+ * Sostituisce la foto di un messaggio già inviato (editMessageMedia, 16/12/2026).
+ *
+ * Telegram non accetta un file_id nuovo in JSON se va ricaricato: si rimanda il
+ * file in multipart con `media` = {"type":"photo","media":"attach://photo"} e il
+ * campo `photo` col file. La didascalia viaggia dentro `media`; `reply_markup`
+ * resta un campo a parte. Ritorna true se il messaggio è stato modificato.
+ */
+export async function editMessagePhoto(
+	chatId: number | string,
+	messageId: number,
+	photoPath: string,
+	caption?: string,
+	replyMarkup?: Record<string, unknown>,
+): Promise<boolean> {
+	const fs = await import("node:fs/promises");
+	const pathMod = await import("node:path");
+	const fileData = await fs.readFile(photoPath);
+	const media: Record<string, unknown> = {
+		type: "photo",
+		media: "attach://photo",
+	};
+	if (caption) {
+		media.caption = caption;
+		media.parse_mode = "HTML";
+	}
+	const form = new FormData();
+	form.set("chat_id", String(chatId));
+	form.set("message_id", String(messageId));
+	form.set("media", JSON.stringify(media));
+	form.set("photo", new Blob([fileData] as any), pathMod.basename(photoPath));
+	if (replyMarkup) form.set("reply_markup", JSON.stringify(replyMarkup));
+	const url = `${BASE_URL}${getToken()}/editMessageMedia`;
+	const res = await fetch(url, { method: "POST", body: form });
+	if (!res.ok) {
+		throw new Error(`editMessageMedia failed: ${res.status} ${await res.text()}`);
+	}
+	return true;
 }
 
 /**

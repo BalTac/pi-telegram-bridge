@@ -25,7 +25,7 @@ import * as cp from "node:child_process";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import * as util from "node:util";
-import { bridgeLog, sendMsg, sendPhoto, telegramApi } from "./helpers";
+import { bridgeLog, editMessagePhoto, sendMsg, sendPhoto, telegramApi } from "./helpers";
 
 const execAsync = util.promisify(cp.exec);
 
@@ -51,6 +51,13 @@ export interface LocalButton {
 	 * Relativo a PI_TELEGRAM_CWD se non e' un percorso assoluto.
 	 */
 	label_file?: string;
+	/**
+	 * PATCH 16/12/2026: con un tasto `exec` + `photo`, il messaggio esce con un
+	 * bottone inline con questa etichetta (es. "♻️ Aggiorna"). Il tocco rifà
+	 * l'exec (con in coda " --refresh") e modifica il messaggio stesso: foto con
+	 * editMessageMedia, didascalia nuova, stesso bottone.
+	 */
+	refresh?: string;
 }
 
 /** The buttons that drive a pi-agent session from the phone. */
@@ -171,6 +178,14 @@ export function buttonFor(text: string): string | null {
 	return findButton(text)?.command ?? null;
 }
 
+/** L'inline keyboard del tasto "aggiorna": c'è solo se il tasto lo dichiara. */
+function refreshMarkup(btn: LocalButton): Record<string, unknown> | undefined {
+	if (!btn.refresh) return undefined;
+	return {
+		inline_keyboard: [[{ text: btn.refresh, callback_data: `rf:${btn.id}` }]],
+	};
+}
+
 /** Runs an `exec` button: stdout is the reply, an optional photo is the message. */
 export async function runLocalButton(btn: LocalButton): Promise<void> {
 	if (!btn.exec) return;
@@ -199,7 +214,7 @@ export async function runLocalButton(btn: LocalButton): Promise<void> {
 	if (btn.photo && fs.existsSync(btn.photo)) {
 		const caption = out.length > 1000 ? `${out.slice(0, 997)}…` : out;
 		try {
-			await sendPhoto(btn.photo, caption || btn.label);
+			await sendPhoto(btn.photo, caption || btn.label, refreshMarkup(btn));
 			return;
 		} catch (e) {
 			bridgeLog(`tastiera: foto ${btn.id} fallita: ${e instanceof Error ? e.message : e}`);
@@ -220,6 +235,56 @@ export async function openKeyboardEditor(): Promise<void> {
 	).catch(() => {});
 }
 
+/**
+ * `rf:<id>`: il tasto "♻️ Aggiorna" sotto un messaggio con foto (PATCH 16/12/2026).
+ * Rifà l'exec del tasto con " --refresh" in coda, poi modifica il messaggio
+ * originale: editMessageMedia per la foto (col caption nuovo), editMessageText
+ * quando la foto non c'è. Il bottone resta attaccato anche al messaggio nuovo.
+ */
+async function handleRefreshCallback(
+	cq: { id: string; message?: { message_id: number; chat: { id: number } } },
+	id: string,
+): Promise<boolean> {
+	const btn = buttons().find((b) => b.id === id);
+	await telegramApi("answerCallbackQuery", {
+		callback_query_id: cq.id,
+		text: "aggiorno…",
+	}).catch(() => {});
+	if (!btn?.exec || !cq.message) return true;
+	let out = "";
+	try {
+		const { stdout } = await execAsync(`${btn.exec} --refresh`, {
+			cwd: ROOT,
+			timeout: 60000,
+			windowsHide: true,
+		});
+		out = String(stdout || "").trim();
+	} catch (e) {
+		const err = e as { stdout?: string; message?: string };
+		out = String(err.stdout || "").trim() || `errore: ${(err.message ?? String(e)).slice(0, 200)}`;
+	}
+	bridgeLog(`tastiera: aggiornato ${id}`);
+	const markup = refreshMarkup(btn);
+	const chatId = cq.message.chat.id;
+	const messageId = cq.message.message_id;
+	if (btn.photo && fs.existsSync(btn.photo)) {
+		try {
+			await editMessagePhoto(chatId, messageId, btn.photo, out.slice(0, 1000) || btn.label, markup);
+			return true;
+		} catch (e) {
+			bridgeLog(`aggiorna: editMessageMedia fallita: ${e instanceof Error ? e.message : e}`);
+		}
+	}
+	await telegramApi("editMessageText", {
+		chat_id: chatId,
+		message_id: messageId,
+		text: out || btn.label,
+		parse_mode: "HTML",
+		reply_markup: markup,
+	}).catch(() => {});
+	return true;
+}
+
 /** Handles the `lk:` callbacks of the keyboard editor. Returns true if it was ours. */
 export async function handleKeyboardCallback(cq: {
 	id: string;
@@ -228,6 +293,7 @@ export async function handleKeyboardCallback(cq: {
 }): Promise<boolean> {
 	const data = cq.data ?? "";
 	bridgeLog(`tastiera: callback "${data}"`);
+	if (data.startsWith("rf:")) return await handleRefreshCallback(cq, data.slice(3));
 	if (!data.startsWith("lk:")) return false;
 	const enabled = loadEnabled();
 	try {
