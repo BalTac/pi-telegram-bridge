@@ -44,6 +44,13 @@ export interface LocalButton {
 	photo?: string;
 	/** A line sent before a slow exec. */
 	announce?: string;
+	/**
+	 * PATCH 16/12/2026: un file da cui leggere l'etichetta al momento di disegnare la
+	 * tastiera. Serve ai tasti che riflettono uno stato (es. "✅ Netwatch ON"): il
+	 * comando scrive il file e rimanda la tastiera, e il tasto cambia testo da solo.
+	 * Relativo a PI_TELEGRAM_CWD se non e' un percorso assoluto.
+	 */
+	label_file?: string;
 }
 
 /** The buttons that drive a pi-agent session from the phone. */
@@ -89,6 +96,18 @@ export function customButtons(): LocalButton[] {
 	return Array.isArray(raw.buttons) ? raw.buttons.filter(isButton) : [];
 }
 
+/** L'etichetta da un file (label_file), se c'e' e non e' vuoto. */
+function labelFromFile(b: LocalButton): string {
+	if (!b.label_file) return b.label;
+	try {
+		const f = path.isAbsolute(b.label_file) ? b.label_file : path.join(ROOT, b.label_file);
+		const t = fs.readFileSync(f, "utf8").trim();
+		return t || b.label;
+	} catch {
+		return b.label;
+	}
+}
+
 /** Base buttons + deployment buttons, unique by id (a custom id replaces a base one). */
 export function buttons(): LocalButton[] {
 	const out: LocalButton[] = [];
@@ -97,7 +116,7 @@ export function buttons(): LocalButton[] {
 		if (i >= 0) out[i] = b;
 		else out.push(b);
 	}
-	return out;
+	return out.map((b) => (b.label_file ? { ...b, label: labelFromFile(b) } : b));
 }
 
 // ── stato su disco ──────────────────────────────────────────────────
@@ -265,6 +284,44 @@ async function keyboardCommand(sub?: string): Promise<void> {
 		return;
 	}
 	await openKeyboardEditor();
+}
+
+// ── /netwatch (PATCH 16/12/2026) ────────────────────────────────────
+
+const NW_PY = path.join(ROOT, "vision", "venv", "Scripts", "python.exe");
+const NW_CTL = path.join(ROOT, "bin", "netwatch-ctl.py");
+const NW_PNG = path.join(ROOT, "state", "tmp", "netwatch-48h.png");
+
+/**
+ * `/netwatch` → panorama + grafico delle ultime 48 h; `/netwatch on|off` → accende
+ * o spegne la sentinella. La logica sta in bin/netwatch-ctl.py (che scrive anche
+ * l'etichetta del tasto). Dopo ogni comando la tastiera viene rimandata, così il
+ * testo del tasto (label_file) è subito quello nuovo.
+ */
+export async function runNetwatchCommand(text: string): Promise<void> {
+	const sub = (text.trim().split(/\s+/)[1] ?? "").toLowerCase();
+	const arg = sub === "on" || sub === "off" ? sub : "report";
+	let out = "";
+	try {
+		const { stdout } = await execAsync(`"${NW_PY}" "${NW_CTL}" ${arg}`, {
+			cwd: ROOT,
+			timeout: 90000,
+			windowsHide: true,
+		});
+		out = String(stdout || "").trim();
+	} catch (e) {
+		const err = e as { stdout?: string; message?: string };
+		out = String(err.stdout || "").trim() || `errore netwatch: ${(err.message ?? String(e)).slice(0, 200)}`;
+	}
+	bridgeLog(`netwatch: ${arg}`);
+	try {
+		await sendMsg(out || "nessun dato", replyMarkup());
+	} catch {
+		await sendMsg(out || "nessun dato").catch(() => {});
+	}
+	if (arg === "report" && fs.existsSync(NW_PNG)) {
+		await sendPhoto(NW_PNG).catch(() => {});
+	}
 }
 
 /** Handler for the `/tastiera [show|hide]` slash command. */

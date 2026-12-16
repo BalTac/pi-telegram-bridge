@@ -12,7 +12,7 @@ import { sendMsg, getChatId } from "./helpers";
 import * as cp from "node:child_process";
 import * as util from "node:util";
 import { deliverMode, forwardToAgent, setDeliverMode } from "./forward";
-import { runKeyboardCommand } from "./local-buttons";
+import { runKeyboardCommand, runNetwatchCommand } from "./local-buttons";
 const execAsync = util.promisify(cp.exec);
 
 // ── Command Definitions ─────────────────────────────────────────────
@@ -154,6 +154,15 @@ const COMMANDS: CommandDef[] = [
 		aliases: ["/keyboard"],
 		type: "local",
 		description: "Telegram keyboard: editor, show / hide",
+		ack: "",
+	},
+	// PATCH 16/12/2026: la sentinella di rete. Senza argomenti = panorama + grafico
+	// delle ultime 48 h; `on` / `off` accendono e spengono (bin/netwatch-ctl.py).
+	{
+		name: "/netwatch",
+		aliases: ["/nw"],
+		type: "local",
+		description: "Rete: panorama 48 h + grafico; on / off per accendere e spegnere",
 		ack: "",
 	},
 ];
@@ -348,6 +357,7 @@ export async function handleCommand(
 		// Niente ack: il comando risponde da solo. Si passa il testo intero perché
 		// `/tastiera show|hide` porta un argomento.
 		if (cmd.name === "/tastiera") await runKeyboardCommand(text);
+		if (cmd.name === "/netwatch") await runNetwatchCommand(text);
 		return { handled: true, type: "bridge" };
 	}
 

@@ -94,3 +94,37 @@ describe("replyMarkup", () => {
 		expect(m.is_persistent).toBe(true);
 	});
 });
+
+// ── label_file (16/12/2026): il testo del tasto viene da un file ──────
+
+describe("label_file", () => {
+	it("sostituisce l'etichetta con il contenuto del file, e la rilegge a ogni chiamata", () => {
+		const file = path.join(cfgDir, "stato-label.txt");
+		fs.writeFileSync(file, "✅ Netwatch ON", "utf8");
+		const kbFile = path.join(cfgDir, "keyboard.json");
+		const original = fs.readFileSync(kbFile, "utf8");
+		const kb = JSON.parse(original);
+		kb.buttons.push({ id: "nw", label: "📡 Netwatch", label_file: "state/tg/stato-label.txt", exec: "echo ciao" });
+		fs.writeFileSync(kbFile, JSON.stringify(kb), "utf8");
+		try {
+			expect(buttons.buttons().find((b) => b.id === "nw")?.label).toBe("✅ Netwatch ON");
+			fs.writeFileSync(file, "❌ Netwatch OFF", "utf8");
+			expect(buttons.buttons().find((b) => b.id === "nw")?.label).toBe("❌ Netwatch OFF");
+			// findButton usa l'etichetta viva: il tocco su "❌ Netwatch OFF" trova il tasto
+			expect(buttons.findButton("❌ Netwatch OFF")?.id).toBe("nw");
+			// file assente: resta l'etichetta dichiarata nel JSON
+			fs.rmSync(file);
+			expect(buttons.buttons().find((b) => b.id === "nw")?.label).toBe("📡 Netwatch");
+		} finally {
+			fs.writeFileSync(kbFile, original, "utf8");
+		}
+	});
+});
+
+describe("commandMenu — /netwatch", () => {
+	it("compare nel menu dei comandi con il nome giusto", async () => {
+		const cmds = await import("../commands");
+		const menu = cmds.commandMenu();
+		expect(menu.map((m) => m.command)).toContain("netwatch");
+	});
+});
